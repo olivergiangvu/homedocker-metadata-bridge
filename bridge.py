@@ -81,12 +81,92 @@ class Cache:
 
 CACHE = Cache()
 
+# SEARCH_CACHE_V042
+from concurrent.futures import Future
 
-def request_json(provider, path, query=""):
+class SearchCache:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.data = OrderedDict()
+        self.size = 0
+        self.max_bytes = 8 * 1024 * 1024
+        self.max_items = 256
+
+    def get(self, key):
+        with self.lock:
+            item = self.data.get(key)
+            if item is None:
+                return None
+
+            expires, body = item
+            if expires <= time.monotonic():
+                self.size -= len(body)
+                del self.data[key]
+                return None
+
+            self.data.move_to_end(key)
+
+        return json.loads(body)
+
+    def put(self, key, value, ttl):
+        body = json.dumps(
+            value, separators=(",", ":")
+        ).encode("utf-8")
+
+        if len(body) > self.max_bytes:
+            return
+
+        with self.lock:
+            old = self.data.pop(key, None)
+            if old:
+                self.size -= len(old[1])
+
+            self.data[key] = (
+                time.monotonic() + ttl, body
+            )
+            self.size += len(body)
+
+            while (
+                self.size > self.max_bytes
+                or len(self.data) > self.max_items
+            ):
+                _, (_, removed) = self.data.popitem(
+                    last=False
+                )
+                self.size -= len(removed)
+
+SEARCH_CACHE = SearchCache()
+SEARCH_FLIGHTS = {}
+SEARCH_LOCK = threading.Lock()
+
+def is_search_path(path):
+    if not path.startswith("catalog/"):
+        return False
+
+    extra = path.rsplit("/", 1)[-1]
+    extra = extra.removesuffix(".json")
+
+    return "search" in urllib.parse.parse_qs(
+        extra, keep_blank_values=True
+    )
+
+
+
+def _request_json(provider, path, query=""):
     """GET upstream only. No credentials printed in errors or logs."""
     key = (provider, path, query)
-    cached = CACHE.get(key)
+    started = time.monotonic()
+    search_request = is_search_path(path)
+    cache = SEARCH_CACHE if search_request else CACHE
+
+    cached = cache.get(key)
     if cached is not None:
+        if search_request:
+            LOG.info(
+                "Search provider=%s cache=HIT ms=%d",
+                provider,
+                (time.monotonic()-started)*1000
+            )
         return cached
     url = BASES[provider] + "/" + path.lstrip("/")
     if query:
@@ -104,13 +184,58 @@ def request_json(provider, path, query=""):
             if not isinstance(result, dict):
                 return None
             ttl = TTL_SEARCH if path.startswith("catalog/") else TTL_META
-            CACHE.put(key, result, ttl)
+            if search_request:
+                items = result.get("metas")
+
+                if isinstance(items, list):
+                    cache.put(
+                        key, result,
+                        1800 if items else 300
+                    )
+
+                LOG.info(
+                    "Search provider=%s cache=MISS ms=%d",
+                    provider,
+                    (time.monotonic()-started)*1000
+                )
+            else:
+                cache.put(key, result, ttl)
             return result
     except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as ex:
         # Deliberately avoid exception text: some HTTP libraries include tokenized URLs.
         LOG.warning("Upstream unavailable/invalid: %s, route=%s, error=%s", provider,
                     path.split("/")[0], ex.__class__.__name__)
         return None
+
+
+def request_json(provider, path, query=""):
+    if not is_search_path(path):
+        return _request_json(provider, path, query)
+
+    key = (provider, path, query)
+
+    with SEARCH_LOCK:
+        future = SEARCH_FLIGHTS.get(key)
+        leader = future is None
+
+        if leader:
+            future = Future()
+            SEARCH_FLIGHTS[key] = future
+
+    if not leader:
+        LOG.info("Search provider=%s flight=JOIN", provider)
+        return copy.deepcopy(future.result())
+
+    try:
+        result = _request_json(provider, path, query)
+        future.set_result(copy.deepcopy(result))
+        return result
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with SEARCH_LOCK:
+            SEARCH_FLIGHTS.pop(key, None)
 
 
 def normalize(value):
