@@ -1207,6 +1207,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(404, {"error": "not found"})
 
 
+# HTTP_QUEUE_V046
+class BridgeHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 32
+
+
 def main():
     # No outgoing writes, no volume data mounts. Both upstreams must be reachable.
     for provider in BASES:
@@ -1215,7 +1220,7 @@ def main():
             LOG.error("Cannot start: %s manifest not reachable/valid", provider)
             sys.exit(2)
     LOG.info("Ready host=%s port=%s, SH watch_state untouched", HOST, PORT)
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever(poll_interval=0.5)
+    BridgeHTTPServer((HOST, PORT), Handler).serve_forever(poll_interval=0.5)
 
 
 if __name__ == "__main__":
