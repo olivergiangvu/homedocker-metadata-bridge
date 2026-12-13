@@ -720,6 +720,13 @@ def passthrough_catalog(provider, media_type, catalog_id, extra=""):
     source = request_json(provider, path + ".json")
     if not isinstance(source, dict):
         return None
+    # SEARCH_FAST_PATH_V041
+    # Skip blocking metadata enrichment for search results.
+    if "search" in urllib.parse.parse_qs(
+        extra or "", keep_blank_values=True
+    ):
+        return source
+
     items = source.get("metas")
     if not isinstance(items, list) or not CATALOG_ENRICH_LIMIT:
         return source
