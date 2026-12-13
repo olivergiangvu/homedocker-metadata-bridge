@@ -1,6 +1,10 @@
-# HomeDocker Unified Metadata Bridge — v0.4.3 Deployment Optimization
+# HomeDocker Unified Metadata Bridge — v0.4.4 Deployment Optimization
 
-> **Base stable release v0.4.0 (2026-11-08), with production-tested search hotfixes v0.4.1/v0.4.2 and configuration-only internal routing v0.4.3 (2026-12-13).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
+> **Base stable release v0.4.0 (2026-11-08), with production-tested search hotfixes v0.4.1/v0.4.2 and configuration-only internal routing v0.4.3 / CPU quota optimization v0.4.4 (2026-12-13).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
+
+## v0.4.4 — CPU quota optimization (2026-12-13)
+
+Bridge Compose and runtime CPU quota are now 1.00 CPU (previously 0.50). The 128 MiB memory and 64 PID limits remain unchanged. On HomeDocker, six-catalog warm-search A/B/A testing yielded 271ms / 164ms / 281ms medians and 17 / 2 / 19 throttle events with identical payloads across all batches. Compose validation and live CPU update passed; no restart required. The v0.4.2 source and v0.4.3 internal routing are retained. Runtime manifest/health still report 0.4.0; client end-to-end latency is not established by this test.
 
 ## v0.4.3 — Internal upstream routing (2026-12-13)
 
