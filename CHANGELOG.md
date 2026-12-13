@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.3 — Internal upstream routing (deployment configuration, 2026-12-13)
+
+- HomeDocker Bridge now reaches both existing AIOMetadata profiles directly at `http://127.0.0.1:3232` over its existing host network, bypassing public HTTPS/DDNS and the reverse proxy for these internal calls only. Preserve the full private manifest path and profile identity. Public client-facing routes, SH Watch State and other services are unchanged by this configuration change.
+- Preflight: both upstream manifests matched except volatile `_debug` and `_timestamp`; all critical fields and all 190 SH + 8 SH2 catalog descriptors matched. On the second comparison pass all eight sampled Search/Detail payloads matched and no loopback URLs were detected. Public-first ordering can warm upstream caches; this is not an isolated network latency benchmark.
+- Deployment: Bridge-only Compose recreation succeeded, health and Bridge manifest parity passed, and 198 catalogs remained advertised.
+- Six-catalog benchmarks after deployment: The Americans 1.754s / 0.330s / 0.334s; Slow Horses 2.069s / 0.302s / 0.385s. Stable result counts across repetitions. Compared with the earlier 3.472s first run for The Americans, first-request wall time decreased 49.5%, but upstream cache conditions differed. Warm mean across both titles was approximately 338ms; the 150ms target remains unmet.
+- Configuration-only milestone: `bridge.py` remains the v0.4.2 source, runtime manifest and health remain 0.4.0; no new Compose image, dependency, or public release tag. Private .env is never committed. Full remote-client playback, artwork and Watch State regression still require client-side confirmation.
+
 ## 0.4.2 — Search cache performance hotfix (2026-12-13)
 
 - Dedicated in-memory search cache: 256 entries, 8 MiB serialized payload budget; non-empty search TTL 1800s, empty search TTL 300s. Existing metadata and non-search catalog cache behavior is unchanged.
