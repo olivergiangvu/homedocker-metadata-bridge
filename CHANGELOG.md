@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.2 — Search cache performance hotfix (2026-12-13)
+
+- Dedicated in-memory search cache: 256 entries, 8 MiB serialized payload budget; non-empty search TTL 1800s, empty search TTL 300s. Existing metadata and non-search catalog cache behavior is unchanged.
+- Coalesce identical concurrent search requests by provider, path and query using single-flight futures. Log provider, cache hit/miss, elapsed milliseconds and joined flights without logging private URLs or search terms.
+- HomeDocker deployment health check passed. Six-catalog benchmark for The Americans: 3.472s first run, 0.324s and 0.380s repeated runs; all six catalogs returned successfully each run, with stable result counts. Cache MISS then HIT confirmed; concurrent identical-request coalescing was not independently exercised in that benchmark.
+- Runtime manifest and health still report 0.4.0, matching the deployed source; these hotfix numbers identify source revisions, not new addon manifest versions.
+- No Compose, resource-limit, Watch State, profile or private configuration changes. No new dependency or service.
+- Cold search remains upstream-dependent. Direct local upstream routing, connection pooling, stale-while-revalidate and LumiereDB are not included.
+
+## 0.4.1 — Search fast path hotfix (2026-12-13)
+
+- Return mirrored search catalog payloads without synchronous ClearLogo enrichment. Existing upstream artwork and other fields are preserved; non-search Home catalog and Detail enrichment remain unchanged.
+- HomeDocker deployment passed; TVDB Series Search payload parity passed for Love, The Crown and Game of Thrones. Bridge first responses after direct upstream warm-up: 0.110s, 0.091s and 0.250s; repeat responses: 0.024s, 0.010s and 0.009s.
+- Earlier Love benchmark measured 6.40s through the Bridge, with no extra logos. Cache conditions differ between runs, so this is not a controlled cold-cache comparison.
+- Runtime manifest and health remain 0.4.0, matching the deployed hotfix.
+
 ## 0.4.0 — Stable (2026-11-08)
 
 - **One integrated Metadata Bridge component, no additional production Docker service:** Chinese Catalog English Detail and verified premiere-year hint are optional features of existing `homedocker-metadata-bridge` on port `18123`; existing Nginx port `18453` and SH/SH2 are unchanged.
