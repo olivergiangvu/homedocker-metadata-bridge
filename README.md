@@ -1,6 +1,14 @@
-# HomeDocker Unified Metadata Bridge — v0.4.0 Stable
+# HomeDocker Unified Metadata Bridge — v0.4.2 Search Performance
 
-> **Stable release (2026-11-08).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
+> **Base stable release v0.4.0 (2026-11-08), with production-tested search hotfixes v0.4.1 and v0.4.2 (2026-12-13).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
+
+## Search performance hotfixes (2026-12-13)
+
+- **v0.4.1:** Search previews bypass blocking ClearLogo enrichment, preserving the source payload. Home catalog and Detail enrichment remain unchanged.
+- **v0.4.2:** Dedicated search cache (256 entries, 8 MiB serialized payload budget, 30-minute non-empty / 5-minute empty TTL), single-flight for identical concurrent searches, and redacted cache timing logs.
+- **Measured on HomeDocker:** TVDB Series Search payload parity passed on three titles after v0.4.1; six-catalog v0.4.2 benchmark completed in 3.472s, then 0.324s and 0.380s on repeat with stable result counts. The benchmark confirmed cache hits, not independent concurrent duplicate-request testing.
+- **Runtime compatibility:** manifest and health still report 0.4.0, as on the deployed service. The hotfix revision is tracked by Git commits. No config migration, dependency, new service or Watch State changes.
+- See [Changelog](CHANGELOG.md) for limitations. Do not publish production profile URLs or API keys.
 
 ## v0.4.0 — Chinese Catalog English details (integrated, single service)
 
@@ -23,7 +31,7 @@ For safe HomeDocker upgrade and rollback use [v0.4.0 Stable Release Notes](docs/
 
 - **Movie metadata:** SH remains authoritative; if its ClearLogo is missing, a **strongly ID-verified** SH2 movie logo is added as `meta.logo` only.
 - **Series metadata:** conservative SH/SH2 merge, with existing SH episode and video IDs preserved; no speculative identity joins.
-- **Catalog passthrough:** when `CATALOG_PASSTHROUGH_ENABLED=1`, mirror the configured SH and SH2 catalog definitions and page results using reversible provider-namespaced **catalog IDs**. Source filters/genre/skip and content IDs remain unchanged. Only absent preview logos are enriched, bounded by 12 lookups/page and four workers by default.
+- **Catalog passthrough:** when `CATALOG_PASSTHROUGH_ENABLED=1`, mirror the configured SH and SH2 catalog definitions and page results using reversible provider-namespaced **catalog IDs**. Source filters/genre/skip and content IDs remain unchanged. Only absent preview logos in non-search catalogs are enriched, bounded by 12 lookups/page and four workers by default. Search responses return without additional logo lookups.
 - **Collections:** full SH Collection metadata rewrites references in `collection.sources[].catalogId` to mirrored Bridge catalog IDs; **never rewrites collection items, content IDs or third-party addon links**.
 - **Anime / SH Watch State:** no synthetic anime art, no Watch State proxy, no Bridge database writes. Existing SH tracker remains separate.
 - **AIOStreams resources:** Bridge supplies **Metadata + Catalog**; SH retains **Watch State** and other needed resources, SH2 other needed resources. Keep the original source provider configs and existing catalog selections/order; do not enable all 198 catalogs just because Bridge advertises them.
