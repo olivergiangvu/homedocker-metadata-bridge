@@ -4,7 +4,7 @@
 
 - Set the Bridge HTTP server's listen backlog to 32 instead of the observed default of 5. No change to worker concurrency, resource limits, catalog selection, metadata merge, cache TTLs, or Watch State.
 - HomeDocker build, restart and health checks passed; the live socket reports backlog 32. Idle Bridge memory snapshot: 17.61 MiB of 128 MiB.
-- Prior v0.4.5 ten-catalog tests returned 65ms, 182ms and 1118ms on repeats; the last included a 1080ms outlier. A connection-queue delay is a hypothesis, not a proven cause. Post-deployment search benchmark and full client regression remain pending.
+- Prior v0.4.5 ten-catalog tests returned 65ms, 182ms and 1118ms on repeats; the last included a 1080ms outlier. Post-deployment v0.4.6 checks preserved 198 catalogs and all 10 search catalogs. Across 24 warm batches (8 per query), all 240 responses matched their respective initial batch payloads. Warm batch medians: 121ms, 89ms, 203ms; overall median 133ms from displayed rounded timings, maximum 540ms, and 20/24 batches below 200ms. Maximum warm TCP connect time 10.9ms. A connection-queue delay is a hypothesis, not a proven cause; this was not a controlled before/after backlog experiment. Full client regression remains pending.
 - Runtime manifest and health remain 0.4.0. No new release tag or private configuration changes.
 
 ## 0.4.5 — Indexed catalog validation (2026-12-13)
