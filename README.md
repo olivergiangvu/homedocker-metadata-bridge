@@ -1,6 +1,10 @@
-# HomeDocker Unified Metadata Bridge — v0.4.5 Search Optimization
+# HomeDocker Unified Metadata Bridge — v0.4.6 Search Optimization
 
-> **Base stable release v0.4.0 (2026-11-08), with production-tested search hotfixes v0.4.1/v0.4.2 and configuration-only internal routing v0.4.3 / CPU quota optimization v0.4.4, and indexed catalog validation v0.4.5 (2026-12-13).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
+> **Base stable release v0.4.0 (2026-11-08), with production-tested search hotfixes v0.4.1/v0.4.2 and configuration-only internal routing v0.4.3 / CPU quota optimization v0.4.4, indexed catalog validation v0.4.5, and HTTP listen backlog v0.4.6 (2026-12-13).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
+
+## v0.4.6 — HTTP listen backlog (2026-12-13)
+
+The HTTP server now requests a listen backlog of 32 instead of 5. This changes the queue for pending connections, not the number of workers. Build, deployment, health and live socket checks passed on HomeDocker. Search coverage, resource limits and metadata logic remain unchanged. A reduction in warm-search latency outliers has not yet been verified by a post-deployment benchmark. Runtime manifest and health remain 0.4.0.
 
 ## v0.4.5 — Indexed catalog validation (2026-12-13)
 
