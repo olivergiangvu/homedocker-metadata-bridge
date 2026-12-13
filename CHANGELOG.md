@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.6 — HTTP listen backlog (2026-12-13)
+
+- Set the Bridge HTTP server's listen backlog to 32 instead of the observed default of 5. No change to worker concurrency, resource limits, catalog selection, metadata merge, cache TTLs, or Watch State.
+- HomeDocker build, restart and health checks passed; the live socket reports backlog 32. Idle Bridge memory snapshot: 17.61 MiB of 128 MiB.
+- Prior v0.4.5 ten-catalog tests returned 65ms, 182ms and 1118ms on repeats; the last included a 1080ms outlier. A connection-queue delay is a hypothesis, not a proven cause. Post-deployment search benchmark and full client regression remain pending.
+- Runtime manifest and health remain 0.4.0. No new release tag or private configuration changes.
+
 ## 0.4.5 — Indexed catalog validation (2026-12-13)
 
 - Store an immutable (media type, catalog ID) index alongside each upstream manifest cache entry. Use the index for catalog validation on cache hits; preserve the existing ID checks and manifest fetch/scan fallback on cache misses. The index expires and is evicted with the corresponding manifest entry.
