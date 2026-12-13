@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.5 — Indexed catalog validation (2026-12-13)
+
+- Store an immutable (media type, catalog ID) index alongside each upstream manifest cache entry. Use the index for catalog validation on cache hits; preserve the existing ID checks and manifest fetch/scan fallback on cache misses. The index expires and is evicted with the corresponding manifest entry.
+- Move cache snapshot creation outside the cache write lock. Preserve search cache, TTLs, catalog payloads and metadata behavior. No new dependency or service; existing 1 CPU / 128 MiB / 64 PID limits retained.
+- HomeDocker build, restart, health and 198-catalog coverage checks passed. Six-catalog tests at 1 CPU: The Americans first request 856ms, warm median 52ms (45–79ms); Slow Horses first request 771ms, warm median 64ms (36–109ms). Eight warm batches per title matched their respective first-response payloads. Idle Bridge snapshot: 18.09 MiB RAM.
+- Mean of the two warm medians was 58ms, versus 164ms in the earlier v0.4.4 CPU test. Upstream cache state and workload may differ; these are Bridge-level measurements, not client end-to-end latency or a controlled cold-cache test.
+- Runtime manifest/health remain 0.4.0. Full remote-client playback, artwork and Watch State regression are not established by these tests.
+
 ## 0.4.4 — Bridge CPU quota optimization (2026-12-13)
 
 - Increase Bridge CPU quota from 0.50 to 1.00 CPU in Compose and live runtime; memory (128 MiB) and PID (64) limits remain unchanged.
