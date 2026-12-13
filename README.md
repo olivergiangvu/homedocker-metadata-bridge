@@ -1,6 +1,15 @@
-# HomeDocker Unified Metadata Bridge — v0.4.2 Search Performance
+# HomeDocker Unified Metadata Bridge — v0.4.3 Deployment Optimization
 
-> **Base stable release v0.4.0 (2026-11-08), with production-tested search hotfixes v0.4.1 and v0.4.2 (2026-12-13).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
+> **Base stable release v0.4.0 (2026-11-08), with production-tested search hotfixes v0.4.1/v0.4.2 and configuration-only internal routing v0.4.3 (2026-12-13).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
+
+## v0.4.3 — Internal upstream routing (2026-12-13)
+
+HomeDocker uses its existing host-network Bridge and AIOMetadata loopback port 3232. In the **private** Bridge .env, both existing SH and SH2 manifest URLs now use `http://127.0.0.1:3232` as their origin, retaining each complete original manifest path and profile identity. Do not publish those paths, credentials, or .env. The public AIOStreams addon endpoint and SH tracker configuration are not changed.
+
+- For comparable deployments, first test both local and public upstream manifests, catalog and Detail payloads; confirm all critical fields match and no client-facing loopback artwork URLs appear. Only change the origin when the upstream shares the same host network and the existing port is reachable.
+- Validate Compose without printing expanded secrets (`docker compose config -q`), then recreate only the existing Bridge service with the same project, Compose file and environment (`docker compose up -d --no-deps --no-build --force-recreate metadata-bridge`). Verify health, manifest parity, search, and external-client artwork/playback. Roll back by restoring the prior upstream origins in the private .env and recreating only Bridge.
+- **HomeDocker measured:** 198/198 catalog descriptors retained; health and manifest parity passed. Six-catalog searches: The Americans 1.754s first / 0.330s and 0.334s repeated; Slow Horses 2.069s first / 0.302s and 0.385s repeated. Cache conditions differ from prior benchmarks.
+- Configuration-only revision; no new image or source changes. v0.4.2 code remains in service, manifest/health remain 0.4.0. Full remote-client regression is not yet recorded.
 
 ## Search performance hotfixes (2026-12-13)
 
