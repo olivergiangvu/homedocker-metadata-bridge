@@ -72,9 +72,51 @@ class Cache:
             self.data.pop(key, None)
         return None
 
-    def put(self, key, value, ttl):
+    # CATALOG_INDEX_V045
+    def catalog_contains(self, key, media_type, cid):
         with self.lock:
-            self.data[key] = (time.monotonic() + ttl, copy.deepcopy(value))
+            item = self.data.get(key)
+
+            if item is None:
+                return None
+
+            if item[0] <= time.monotonic():
+                self.data.pop(key, None)
+                return None
+
+            index = item[2]
+
+            if index is None:
+                return None
+
+            self.data.move_to_end(key)
+            return (media_type, cid) in index
+
+    def put(self, key, value, ttl):
+        snapshot = copy.deepcopy(value)
+        index = None
+
+        if key in (
+            ("sh", "manifest.json", ""),
+            ("tvdb", "manifest.json", "")
+        ) and isinstance(snapshot, dict):
+            catalogs = snapshot.get("catalogs") or []
+
+            if isinstance(catalogs, list):
+                index = frozenset(
+                    (c["type"], c["id"])
+                    for c in catalogs
+                    if isinstance(c, dict)
+                    and isinstance(c.get("type"), str)
+                    and isinstance(c.get("id"), str)
+                )
+
+        with self.lock:
+            self.data[key] = (
+                time.monotonic() + ttl,
+                snapshot,
+                index
+            )
             self.data.move_to_end(key)
             while len(self.data) > MAX_CACHE:
                 self.data.popitem(last=False)
@@ -735,10 +777,27 @@ def resolve_catalog(media_type, bridged_id):
         return None
     if not _VALID_ID.fullmatch(cid) or proxied_catalog_id(provider, cid) != bridged_id:
         return None
-    manifest_data = request_json(provider, "manifest.json") or {}
-    if not any(isinstance(c, dict) and c.get("type") == media_type
-               and c.get("id") == cid for c in manifest_data.get("catalogs") or []):
+    found = CACHE.catalog_contains(
+        (provider, "manifest.json", ""),
+        media_type,
+        cid
+    )
+
+    if found is None:
+        manifest_data = request_json(
+            provider, "manifest.json"
+        ) or {}
+
+        found = any(
+            isinstance(c, dict)
+            and c.get("type") == media_type
+            and c.get("id") == cid
+            for c in manifest_data.get("catalogs") or []
+        )
+
+    if not found:
         return None
+
     return provider, cid
 
 
