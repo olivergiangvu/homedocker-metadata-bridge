@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.4 — Bridge CPU quota optimization (2026-12-13)
+
+- Increase Bridge CPU quota from 0.50 to 1.00 CPU in Compose and live runtime; memory (128 MiB) and PID (64) limits remain unchanged.
+- HomeDocker six-catalog warm-search A/B/A (8 batches per condition): median 271ms / 164ms / 281ms; throttle events 17 / 2 / 19; throttled time 653ms / 142ms / 826ms. Payload equality passed for all batches. 1 CPU reduced median relative to the mean of the two 0.5 CPU medians by 40.6%.
+- Persistent Compose validation, live Docker update, runtime quota (100000/100000), and Bridge health passed. No new image, source modification, upstream routing or Watch State change; no restart required. Runtime manifest and health still report 0.4.0.
+- End-to-end client latency and full remote-client regression were not measured by this benchmark.
+
 ## 0.4.3 — Internal upstream routing (deployment configuration, 2026-12-13)
 
 - HomeDocker Bridge now reaches both existing AIOMetadata profiles directly at `http://127.0.0.1:3232` over its existing host network, bypassing public HTTPS/DDNS and the reverse proxy for these internal calls only. Preserve the full private manifest path and profile identity. Public client-facing routes, SH Watch State and other services are unchanged by this configuration change.
