@@ -1,6 +1,12 @@
-# HomeDocker Unified Metadata Bridge — v0.4.4 Deployment Optimization
+# HomeDocker Unified Metadata Bridge — v0.4.5 Search Optimization
 
-> **Base stable release v0.4.0 (2026-11-08), with production-tested search hotfixes v0.4.1/v0.4.2 and configuration-only internal routing v0.4.3 / CPU quota optimization v0.4.4 (2026-12-13).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
+> **Base stable release v0.4.0 (2026-11-08), with production-tested search hotfixes v0.4.1/v0.4.2 and configuration-only internal routing v0.4.3 / CPU quota optimization v0.4.4, and indexed catalog validation v0.4.5 (2026-12-13).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
+
+## v0.4.5 — Indexed catalog validation (2026-12-13)
+
+Manifest cache entries now include an immutable catalog ID/type index with the same TTL and eviction lifecycle. Catalog validation avoids copying the entire manifest on an indexed cache hit; the original validation and fetch/scan fallback are retained. Cache snapshot creation is outside the write lock. Existing search cache, metadata behavior, 1 CPU limit and 128 MiB memory limit remain unchanged.
+
+HomeDocker verified build/deploy, health and 198-catalog coverage. Six-catalog benchmark: The Americans first 856ms, warm median 52ms; Slow Horses first 771ms, warm median 64ms. Eight repeated batches per title matched the first payload. Mean warm median 58ms. These are Bridge-level measurements, not a client latency guarantee; upstream cache conditions differ. Runtime manifest and health remain 0.4.0. See [Changelog](CHANGELOG.md).
 
 ## v0.4.4 — CPU quota optimization (2026-12-13)
 
