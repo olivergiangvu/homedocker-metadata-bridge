@@ -18,12 +18,15 @@ The operator's Docker snapshot confirms the existing Metadata Bridge is healthy 
 
 Build, restart, health and live socket backlog checks passed. 198 catalog descriptors and 10 search catalogs were preserved. In 24 warm ten-catalog batches, all 240 responses matched their initial payloads; overall median 133 ms, maximum 540 ms, 20/24 below 200 ms. Maximum warm TCP connect time 10.9 ms. This is not a controlled backlog A/B comparison or proof of client end-to-end latency improvement. See [CHANGELOG](../CHANGELOG.md) for detailed benchmark boundaries.
 
-## Stable publication gates still open
+## Owner acceptance and publication gates
+
+On 2026-12-14 the operator explicitly accepted all currently running HomeDocker and Mac builds as sufficiently tested for stable promotion. The candidate changes only the manifest/health version to 0.4.6 and matching test assertions. No new client tests were independently run by this audit.
+
 
 - [x] Deployed `bridge.py` source SHA-256 matches GitHub main; base image identity and healthy status were captured.
 - [x] Effective resource limits match reviewed Compose: NanoCPUs=1000000000, memory=134217728 bytes, PIDs=64.
 - [ ] Verify remaining deployment configuration and required overrides without exposing private values.
-- Run complete CI and remote-client regression for People Search, full catalogs, SH/SH2 hybrid metadata, Anime and Asian/HK coverage, ClearLogo, playback and SH-owned Watch State.
+- Owner acceptance covers the running build; require candidate CI and preserve People Search, full catalogs, SH/SH2 hybrid metadata, Anime and Asian/HK coverage, ClearLogo, playback and SH-owned Watch State.
 - Reconcile runtime version metadata with the intended release version and validate the exact tagged source/build; account for local configuration separately.
 - Record the backup and rollback procedure for the existing service, without exposing private manifests, tokens, API keys or environment files.
 

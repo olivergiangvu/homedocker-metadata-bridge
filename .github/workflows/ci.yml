@@ -69,3 +69,33 @@ jobs:
             echo 'ERROR: generated artifacts are tracked.' >&2
             exit 1
           fi
+
+  publish_v046:
+    # Owner-approved source-only Stable; never touches the running server.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'olivergiangvu/homedocker-metadata-bridge'
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish exact qualified v0.4.6 source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(git hash-object bridge.py)" != fe7c3046017b2b7aeea4767073dba300b0a101a9 || "$(git hash-object compose.yml)" != 2bfdd971dd20d62f2504a399bc14942fe4bbc16f ]]; then
+            echo "Not the explicitly accepted v0.4.6 candidate; no publication."
+            exit 0
+          fi
+          test -s docs/releases/v0.4.6.md
+          if gh release view v0.4.6 >/dev/null 2>&1; then
+            echo "Release exists; retain immutable release."
+            exit 0
+          fi
+          if git ls-remote --exit-code --tags origin refs/tags/v0.4.6 >/dev/null 2>&1; then
+            echo "Tag already exists without release; review manually."
+            exit 1
+          fi
+          gh release create v0.4.6 --target "$GITHUB_SHA" --title "HomeDocker Unified Metadata Bridge v0.4.6 — Stable" --notes-file docs/releases/v0.4.6.md --latest

@@ -1079,7 +1079,7 @@ def manifest():
                   "extra": [{"name": "search", "isRequired": True}]}])
     return {
         "id": "com.homedocker.metadata-bridge",
-        "version": "0.4.0",
+        "version": "0.4.6",
         "name": "HomeDocker Unified Metadata",
         "description": "Read-only configured SH/SH2 catalogs with logo enrichment; SH keeps watch state",
         "resources": ([{"name": "meta", "types": ["movie", "series"],
@@ -1155,7 +1155,7 @@ class Handler(BaseHTTPRequestHandler):
         route = urllib.parse.urlsplit(self.path).path
         if route == "/health":
             return self.send_json(200, {"status": "ok", "service": "metadata-bridge",
-                                        "version": "0.4.0"})
+                                        "version": "0.4.6"})
         if route == "/manifest.json":
             return self.send_json(200, manifest())
         match = re.fullmatch(r"/meta/([^/]+)/(.+)\.json", route)
