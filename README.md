@@ -2,9 +2,11 @@
 
 > **Base stable release v0.4.0 (2026-11-08), with production-tested search hotfixes v0.4.1/v0.4.2 and configuration-only internal routing v0.4.3 / CPU quota optimization v0.4.4, indexed catalog validation v0.4.5, and HTTP listen backlog v0.4.6 (2026-12-13).** The Bridge runs with AIOMetadata SH + SH2 and official AIOStreams. No AIOStreams fork or custom image. SH continues to own **Watch State**. See [v0.4.0 Stable Release Notes](docs/RELEASE_v0.4.0.md), [Catalog Passthrough Cutover](docs/CATALOG_PASSTHROUGH_CUTOVER.md), and [Changelog](CHANGELOG.md). Never publish private manifest URLs, profile UUIDs, .env files, or API keys.
 
+**Release status (2026-12-14):** Base release tag is `v0.4.0-stable`; v0.4.6 is a production hotfix revision, not a separately published stable tag. Runtime manifest and health still identify as 0.4.0. The configuration-only v0.4.3/v0.4.4 changes must be accounted for separately from source identity. Do not infer a deployed revision from the runtime version string alone.
+
 ## v0.4.6 — HTTP listen backlog (2026-12-13)
 
-The HTTP server now requests a listen backlog of 32 instead of 5. This changes the queue for pending connections, not the number of workers. Build, deployment, health and live socket checks passed on HomeDocker. Search coverage, resource limits and metadata logic remain unchanged. A reduction in warm-search latency outliers has not yet been verified by a post-deployment benchmark. Runtime manifest and health remain 0.4.0.
+The HTTP server now requests a listen backlog of 32 instead of 5. This changes the queue for pending connections, not the number of workers. Build, deployment, health and live socket checks passed on HomeDocker. Search coverage, resource limits and metadata logic remain unchanged. Post-deployment checks preserved 198 catalogs and 10 search catalogs; all 240 responses in 24 warm batches matched their respective initial payloads. Overall median was 133ms, maximum 540ms, and 20/24 batches were below 200ms. Maximum warm TCP connect time was 10.9ms. These are Bridge-level observations, not proof that the backlog change caused the improvement or that client end-to-end latency is resolved. Full client regression remains pending. See [Changelog](CHANGELOG.md). Runtime manifest and health remain 0.4.0.
 
 ## v0.4.5 — Indexed catalog validation (2026-12-13)
 
