@@ -1,6 +1,6 @@
 # Metadata Bridge v0.4.6 — production hotfix qualification
 
-**Status (2026-12-14): deployed hotfix revision documented; not a separately published stable release.** The reviewed base stable tag remains `v0.4.0-stable`. Manifest and health still report `0.4.0` and must not be used alone to identify the hotfix. The Git blob of `bridge.py` at audit time is `7382d9f7ea75f8baa2f688f7dccc9c147ec9fc5e` (a source-file fingerprint, not an image digest or commit SHA).
+**Status (2026-12-14): owner-accepted hotfix promoted and published as [v0.4.6 Stable](https://github.com/olivergiangvu/homedocker-metadata-bridge/releases/tag/v0.4.6); this document retains the qualification history.** The previous stable tag `v0.4.0-stable` is retained. Manifest and health still report `0.4.0` and must not be used alone to identify the hotfix. The Git blob of `bridge.py` at audit time is `7382d9f7ea75f8baa2f688f7dccc9c147ec9fc5e` (a source-file fingerprint, not an image digest or commit SHA).
 
 ## Live audit observation (2026-12-14)
 
@@ -30,6 +30,6 @@ On 2026-12-14 the operator explicitly accepted all currently running HomeDocker 
 - Reconcile runtime version metadata with the intended release version and validate the exact tagged source/build; account for local configuration separately.
 - Record the backup and rollback procedure for the existing service, without exposing private manifests, tokens, API keys or environment files.
 
-No AIOStreams fork, upstream replacement, new container, tracker writer, or automatic deployment is authorized by this document. Existing working installations should not be recreated merely to match a version label. Publish a new stable tag/release only after the qualification gates pass.
+No AIOStreams fork, upstream replacement, new container, tracker writer, or automatic deployment is authorized by this document. Existing working installations should not be recreated merely to match a version label. Stable source was published after owner acceptance and candidate CI. Deployment of the version-label change is a separate controlled operation.
 
 [Base release and rollback guidance](RELEASE_v0.4.0.md) · [Changelog](../CHANGELOG.md)
