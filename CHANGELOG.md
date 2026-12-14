@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.6 — Stable publication (2026-12-14)
+
+- Owner accepted the deployed hotfix; source SHA-256 and effective CPU/memory/PID limits matched the audited baseline. Version-only promotion and CI passed; [v0.4.6 Stable](https://github.com/olivergiangvu/homedocker-metadata-bridge/releases/tag/v0.4.6) is published. Existing HomeDocker runtime was not changed. See [release notes](docs/releases/v0.4.6.md).
+
 ## 0.4.6 — HTTP listen backlog (2026-12-13)
 
 - Set the Bridge HTTP server's listen backlog to 32 instead of the observed default of 5. No change to worker concurrency, resource limits, catalog selection, metadata merge, cache TTLs, or Watch State.
