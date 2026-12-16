@@ -140,7 +140,14 @@ function renderSourcesPage(){
  note(root,"Sources are evaluated in configured order. Changes do not replace primary identity or episode IDs.");
 }
 
-let configState=null,configBusy=false,configMessage="";
+let configState=null,configBusy=false,configMessage="",configTab=0,configEdits={},configSecrets={},configTests={},configAuthOpen=false;
+function configDirty(){return Object.keys(configEdits).length+Object.keys(configSecrets).length;}
+function configLocalReset(){configEdits={};configSecrets={};}
+function configWritable(){return ["http://127.0.0.1:18124","http://localhost:18124"].includes(window.location.origin);}
+function configCanWrite(){return configWritable()&&!!adminToken&&!configBusy;}
+function configShort(v){return v?v.slice(0,10)+"…":"—";}
+function configEdit(k,v){if(v===configState.draft[k])delete configEdits[k];else configEdits[k]=v;}
+function configValues(){return {...configEdits,...configSecrets};}
 const configGroups=[
  ["Rating engine",[
  ["EPISODE_RATINGS_ENABLED","Local IMDb episode ratings"],
@@ -167,13 +174,13 @@ async function configFetch(){
  finally{clearTimeout(timeout);}
 }
 async function loadConfig(){
- if(configBusy)return;configBusy=true;configMessage="Loading configuration…";renderConfigPage();
+ if(configBusy)return;if(configDirty()&&!window.confirm("Discard unsaved local edits and reload settings?"))return;configLocalReset();configTests={};configBusy=true;configMessage="Loading configuration…";renderConfigPage();
  try{configState=await configFetch();configMessage="";}
  catch(e){configMessage=e.message;}finally{configBusy=false;if(page==="settings")renderConfigPage();}
 }
 async function configChange(payload){
  if(configBusy||!configState)return;
- if(!adminToken){configMessage="Enter the administrator token first.";renderConfigPage();return;}
+ if(!configCanWrite()){configMessage="Use the SSH tunnel and enter the administrator token.";renderConfigPage();return;}
  const expected=configState.revision;
  configBusy=true;configMessage="Validating configuration…";renderConfigPage();
  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),25000);
@@ -192,73 +199,94 @@ async function configChange(payload){
    }
    if(!confirmed)configMessage="Activation not confirmed. Reload to check actual state.";
   }else{
-   configState=v;configMessage=v.tested_provider?"Connection test passed: "+v.tested_provider:v.pending_restart?"Draft saved; Apply when ready.":"Settings unchanged / draft discarded.";
+   configState=v;if(payload.action==="save"||payload.action==="discard"){configLocalReset();configTests={};}if(v.tested_provider)configTests[v.tested_provider]="Passed";configMessage=v.tested_provider?"Connection test passed: "+v.tested_provider:v.pending_restart?"Draft saved; Apply when ready.":"Settings unchanged / draft discarded.";
   }
- }catch(e){configMessage=e.name==="AbortError"?"Request timed out; reload before retrying.":e.message;}
+ }catch(e){if(payload.action==="test")configTests[payload.provider]="Failed";configMessage=e.name==="AbortError"?"Request timed out; reload before retrying.":e.message;}
  finally{clearTimeout(timeout);configBusy=false;if(page==="settings")renderConfigPage();}
 }
 function renderConfigPage(){
+ if(page!=="settings")return;
  const root=$("content");root.replaceChildren();
- if(configMessage)root.append(el("p","source-message",configMessage));
- if(!configState){actionButton(root,"Load configuration",loadConfig).disabled=configBusy;return;}
- const s=configState;
- const auth=card(root,"Administrator access");
- const token=field(auth,"Admin token",adminToken,"password","Enter token from private SSH session");
- token.addEventListener("input",()=>adminToken=token.value);
- note(auth,"Changes require the existing SSH tunnel and administrator token. LAN monitoring is read-only. Secrets are not returned by the API.");
- const sync=card(root,"Configuration synchronization");
- row(sync,"Active revision",s.active_revision);
- row(sync,"Private runtime.env",s.env_synced?"Synchronized":"Not synchronized",s.env_synced?"ok":"warn");
- row(sync,"Draft",s.pending_restart?"Pending activation":"None");
+ if(!configState){if(configMessage)note(root,configMessage);actionButton(root,"Load configuration",loadConfig).disabled=configBusy;return;}
+ const s=configState,writable=configWritable(),editable=configCanWrite()&&!s.applying;
+ const access=el("div","config-access");
+ const mode=el("span",writable&&adminToken?"access-pill ready":"access-pill",writable?(adminToken?"Admin token supplied":"Administrator locked"):"Viewer · read-only");
+ const login=actionButton(access,writable?(adminToken?"Lock":"Unlock"):"Open admin access",()=>{
+   if(!writable){configMessage="Open http://127.0.0.1:18124/ui/ through your existing SSH tunnel for write access.";configAuthOpen=true;}
+   else if(adminToken){adminToken="";configLocalReset();configAuthOpen=false;}
+   else configAuthOpen=!configAuthOpen;
+   renderConfigPage();
+ });login.disabled=configBusy;
+ access.prepend(mode);root.append(access);
+ if(configAuthOpen){
+  const auth=card(root,"Administrator access");
+  note(auth,"Use the existing SSH tunnel. LAN monitoring remains read-only. Token stays in this browser tab.");
+  if(writable){const token=field(auth,"Admin token",adminToken,"password","Enter administrator token");
+   actionButton(auth,"Continue",()=>{adminToken=token.value.trim();configAuthOpen=false;renderConfigPage();}).disabled=configBusy;
+  }else{const link=el("a","text-link","Open loopback administrator console");link.href="http://127.0.0.1:18124/ui/";auth.append(link);}
+ }
+ const sync=card(root,"Configuration status","config-summary");
+ const rev=row(sync,"Active revision",configShort(s.active_revision));rev.lastChild.title=s.active_revision;
+ actionButton(sync,"Copy revision",async()=>{try{await navigator.clipboard.writeText(s.active_revision);configMessage="Revision copied.";}catch(e){configMessage="Active revision: "+s.active_revision;}renderConfigPage();}).disabled=configBusy;
+ row(sync,"Generated runtime.env",s.env_synced?"Synchronized":"Not synchronized",s.env_synced?"ok":"warn");
+ row(sync,"Saved draft",s.pending_restart?"Pending activation":"None",s.pending_restart?"warn":"");
  row(sync,"Activation",s.applying?"Applying":s.activation_error?"Previous settings retained":"Ready",s.activation_error?"warn":"");
- note(sync,"Persistent JSON is authoritative; runtime.env is generated automatically. Host .env is bootstrap only. Apply briefly restarts the existing service.");
- const fields={},g=grid(root);
- for(const [group,entries] of configGroups){
-  const c=card(g,group);
-  for(const [k,label] of entries){
-   if(typeof s.draft[k]==="boolean"){
-    const wrap=el("label","source-field"), input=el("input");input.type="checkbox";input.checked=s.draft[k];input.disabled=configBusy;
-    add(wrap,el("span","row-label",label),input);c.append(wrap);fields[k]=input;
-   }else{
-    const input=field(c,label,String(s.draft[k]),"number");input.min=s.bounds[k][0];input.max=s.bounds[k][1];input.step="1";input.disabled=configBusy;fields[k]=input;
+ note(sync,"Persistent JSON is authoritative. Host .env is bootstrap only. Apply briefly restarts the service.");
+ const tabs=el("div","config-tabs");tabs.setAttribute("role","group");tabs.setAttribute("aria-label","Configuration sections");
+ const labels=["Ratings","Providers","Catalog","Cache & upstream","Runtime"];
+ labels.forEach((label,i)=>{const b=actionButton(tabs,label,()=>{configTab=i;renderConfigPage();});b.setAttribute("aria-pressed",String(configTab===i));b.disabled=configBusy;});
+ root.append(tabs);
+ const panel=el("div","config-panel");root.append(panel);
+ const groupIndex=({0:0,2:1,3:2})[configTab];
+ const changed=(k,v)=>v!==s.active[k]||Object.prototype.hasOwnProperty.call(configEdits,k);
+ const indicators=[];
+ if(groupIndex!==undefined){
+   const [group,entries]=configGroups[groupIndex],c=card(panel,group);
+   for(const [k,label] of entries){
+     const v=Object.prototype.hasOwnProperty.call(configEdits,k)?configEdits[k]:s.draft[k];
+     const wrap=el("label","config-field"),left=el("div","config-label");
+     left.append(el("span","",label));const marker=el("small","config-change",changed(k,v)?"Changed":"");left.append(marker);
+     const input=el("input",typeof s.draft[k]==="boolean"?"config-switch":"config-number");
+     input.type=typeof s.draft[k]==="boolean"?"checkbox":"number";input.disabled=!editable;
+     if(input.type==="checkbox"){input.checked=v;input.setAttribute("role","switch");}
+     else{input.min=s.bounds[k][0];input.max=s.bounds[k][1];input.step="1";input.required=true;input.value=String(v);note(left,"Allowed "+input.min+" – "+input.max);}
+     const update=()=>{const val=input.type==="checkbox"?input.checked:input.value===""?null:Number(input.value);configEdit(k,val);marker.textContent=changed(k,val)?"Changed":"";updateActions();};
+     input.addEventListener("input",update);add(wrap,left,input);c.append(wrap);
    }
-  }
+   if(configTab===0)note(c,"Native ratings are preserved. Provider priority: IMDb → Trakt → TMDB.");
  }
- const providers=card(root,"Rating provider credentials");
- const credentials={};
- for(const [provider,key,label] of [["trakt","TRAKT_CLIENT_ID","Trakt Client ID"],["tmdb","TMDB_API_KEY","TMDB API key / token"]]){
-  row(providers,label,s.draft[key+"_CONFIGURED"]?"Configured":"Not configured",s.draft[key+"_CONFIGURED"]?"ok":"");
-  const input=field(providers,"Replace "+label,"","password","Leave blank to keep existing");
-  input.disabled=configBusy;
-  const clear=el("input");clear.type="checkbox";clear.disabled=configBusy;
-  add(providers,add(el("label","source-field"),el("span","row-label","Clear stored "+label),clear));
-  credentials[key]={input,clear};
-  actionButton(providers,"Test saved "+provider+" connection",()=>configChange({action:"test",provider})).disabled=configBusy;
+ if(configTab===1){
+   const c=card(panel,"Rating provider credentials");
+   for(const [provider,key,label] of [["trakt","TRAKT_CLIENT_ID","Trakt Client ID"],["tmdb","TMDB_API_KEY","TMDB API key / token"]]){
+     const p=el("div","config-provider");c.append(p);
+     row(p,label,s.draft[key+"_CONFIGURED"]?"Configured":"Not configured",s.draft[key+"_CONFIGURED"]?"ok":"");
+     row(p,"Connection test",configTests[provider]||"Not tested in this view",configTests[provider]==="Passed"?"ok":configTests[provider]==="Failed"?"warn":"");
+     const val=configSecrets[key];const input=field(p,"Replacement credential",val||"","password","Leave blank to keep saved key");input.disabled=!editable;
+     const clear=el("input","config-switch");clear.type="checkbox";clear.checked=val==="";clear.disabled=!editable;clear.setAttribute("role","switch");
+     add(p,add(el("label","config-field"),el("span","","Clear stored credential"),clear));
+     input.addEventListener("input",()=>{clear.checked=false;const v=input.value.trim().replace(/^Bearer /i,"");if(v)configSecrets[key]=v;else delete configSecrets[key];updateActions();});
+     clear.addEventListener("change",()=>{input.value="";if(clear.checked)configSecrets[key]="";else delete configSecrets[key];updateActions();});
+     const test=actionButton(p,"Test saved "+provider+" connection",()=>configChange({action:"test",provider}));
+     test.disabled=!editable||!s.draft[key+"_CONFIGURED"];
+   }
+   note(c,"Tests use saved draft credentials, not unsaved replacement text. Save validates new keys. Keys are never returned by the API.");
  }
- note(providers,"Replacement credentials are validated on Save. Native ratings and verified episode identities are always preserved.");
- const actions=card(root,"Save and activate");
- actionButton(actions,"Validate & save draft",()=>{
-  const values={};
-  for(const [key,input] of Object.entries(fields)){
-   if(input.type==="checkbox")values[key]=input.checked;
-   else {if(!input.value||!input.checkValidity()){configMessage="Check numeric field: "+key;return;}values[key]=Number(input.value);}
-  }
-  for(const [key,{input,clear}] of Object.entries(credentials)){
-   if(clear.checked)values[key]="";
-   else if(input.value.trim())values[key]=input.value.trim().replace(/^Bearer /i,"");
-  }
-  configChange({action:"save",values});
- },"primary-action").disabled=configBusy;
- if(s.pending_restart){
-  actionButton(actions,"Apply changes",()=>{if(window.confirm("Apply the saved settings and briefly restart? IMDb refresh must be idle."))configChange({action:"apply"});},"primary-action").disabled=configBusy||s.applying;
-  actionButton(actions,"Discard draft",()=>configChange({action:"discard"})).disabled=configBusy||s.applying;
- }
- actionButton(actions,"Reload settings",loadConfig).disabled=configBusy;
- if(data)renderSettings(root,data);
+ if(configTab===4){if(data)renderSettings(panel,data);else note(panel,"Waiting for runtime snapshot.");}
+ const bar=el("div","config-actionbar"),status=el("div","config-actionstatus"),buttons=el("div","source-actions");
+ const msg=el("div","source-message",configMessage);msg.setAttribute("role","status");root.append(msg);
+ const reset=actionButton(buttons,"Reset edits",()=>{configLocalReset();renderConfigPage();});
+ const discard=actionButton(buttons,"Discard draft",()=>{if(window.confirm("Discard saved draft and local edits?"))configChange({action:"discard"});});
+ const save=actionButton(buttons,"Save draft",()=>{
+   for(const [k,v] of Object.entries(configEdits)){const bounds=s.bounds[k];if(bounds&&(!Number.isInteger(v)||v<bounds[0]||v>bounds[1])){msg.textContent="Check numeric field: "+k;return;}}
+   configChange({action:"save",values:configValues()});
+ },"primary-action");
+ const apply=actionButton(buttons,"Apply changes",()=>{if(window.confirm("Apply saved settings and briefly restart? IMDb refresh must be idle."))configChange({action:"apply"});},"config-primary");
+ function updateActions(){const n=configDirty();status.textContent=n?n+" unsaved change"+(n===1?"":"s"):s.pending_restart?"Saved draft ready to apply":"No unsaved changes";reset.disabled=configBusy||!n;discard.disabled=!editable||!s.pending_restart;save.disabled=!editable||!n;apply.disabled=!editable||!s.pending_restart||!!n;}
+ add(bar,status,buttons);root.append(bar);updateActions();
 }
 const renderers={overview:renderOverview,providers:renderProviders,cache:renderCache,ratings:renderRatings,system:renderSystem,settings:renderSettings};
 function render(){if(page==="sources"||page==="settings")return;if(!data)return;const root=$("content");root.replaceChildren();renderers[page](root,data);}
-function setPage(p){page=p;for(const b of document.querySelectorAll("[data-page]")){if(b.dataset.page===p)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("page-title").textContent=pages[p][0];$("page-subtitle").textContent=pages[p][1];if(p==="sources"){renderSourcesPage();loadSources();}else if(p==="settings"){renderConfigPage();loadConfig();}else render();}
+function setPage(p){if(p===page&&p==="settings")return;if(page==="settings"&&p!==page&&configDirty()){if(!window.confirm("Discard unsaved configuration edits and leave this page?"))return;configLocalReset();}page=p;for(const b of document.querySelectorAll("[data-page]")){if(b.dataset.page===p)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("page-title").textContent=pages[p][0];$("page-subtitle").textContent=pages[p][1];if(p==="sources"){renderSourcesPage();loadSources();}else if(p==="settings"){renderConfigPage();loadConfig();}else render();}
 function schedule(){clearTimeout(timer);if(!document.hidden)timer=setTimeout(load,failures?Math.min(60000,10000*2**Math.min(failures,3)):10000);}
 async function load(){clearTimeout(timer);if(active||document.hidden)return;active=true;$("reload").disabled=true;const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),6000);try{const response=await fetch("api/status",{cache:"no-store",credentials:"same-origin",signal:ctl.signal});if(!response.ok)throw Error("Unavailable");const d=await response.json();if(!d.system||!d.cache||!d.providers)throw Error("Invalid snapshot");const n=d.system.cpu.usage_usec;
 if(last&&d.uptime_seconds>=last.uptime&&d.timestamp>last.timestamp&&numeric(n)&&numeric(last.cpu)&&n>=last.cpu){cpu=(n-last.cpu)/(d.timestamp-last.timestamp)/10000;history.cpu.push(cpu);if(history.cpu.length>60)history.cpu.shift();}else cpu=null;
