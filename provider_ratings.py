@@ -58,8 +58,9 @@ def claims(v,key):
             continue
         y=imdb(x) if key=="imdb" else (num(x) or (num(int(x)) if isinstance(x,str) and x.isdigit() and len(x)<=12 else None))
         if not y:
-            return {"INVALID"}
-        out.add(y)
+            out.add("INVALID")
+        else:
+            out.add(y)
     return out
 
 def name(x):
@@ -111,8 +112,8 @@ def score(value,votes,minimum):
     return float(value) if rated(value) and type(votes) is int and votes>=minimum else None
 
 def rating_plan(meta,sid,rows,tr,tm,minimum=20,*,today=None,imdb_minimum=20):
-    """Estimate native > IMDb > Trakt > TMDB without requiring an IMDb hit.
-    Inputs are the already parent-verified season payloads from run().
+    """Plan native > IMDb > Trakt > TMDB without requiring an IMDb hit.
+    Inputs are already parent-verified season payloads.
     Plans stay in memory; no API calls, metadata writes or approvals here.
     """
     today=today or dt.datetime.now(dt.timezone.utc).date()
@@ -125,7 +126,7 @@ def rating_plan(meta,sid,rows,tr,tm,minimum=20,*,today=None,imdb_minimum=20):
     # resolver's conservative patterns; never match by date alone.
     def named(s):
         k=name(s)
-        if not er.title_key(s):
+        if not k or not er.title_key(s):
             return ""
         if re.fullmatch(r"(?:épisode|episódio|episodio|odcinek|серия|эпизод|kapitel|capítulo|chapter|part|episode|ep|folge|tập)\s*\d+(?:\s+\d+)?",k):
             return ""
@@ -198,6 +199,8 @@ def rating_plan(meta,sid,rows,tr,tm,minimum=20,*,today=None,imdb_minimum=20):
         proposals.append((vid,eid,mid,num(ids(t).get("trakt")) if t else None,local,trscore,tmscore))
     for t in tr:
         tid=num(ids(t).get("trakt")); eid=imdb(ids(t).get("imdb")); mid=num(ids(t).get("tmdb")); p=pair(t,"trakt")
+        if (ids(t).get("imdb") not in (None,"") and not eid) or (ids(t).get("tmdb") not in (None,"") and not mid):
+            continue
         if not tid or not p or unique(ti,tid) is not t or unique(tp,p) is not t or (eid and unique(ei,eid) is not t) or (mid and unique(li,mid) is not t):
             continue
         m=unique(mi,mid)
@@ -295,7 +298,8 @@ def projection(meta,sid):
             if nested is not None and not isinstance(nested,dict):
                 raise ValueError("identity ids")
             if nested:
-                v["ids"]={k:x for k,x in fields(nested,("imdb","tmdb")).items() if k!="ids"}
+                selected={k:nested[k] for k in ("imdb","tmdb") if k in nested}
+                v["ids"]=fields(selected,("imdb","tmdb"))
         return v
     keys=("id","_imdbId","imdb_id","imdbId","_tmdbId","tmdb_id","tmdbId")
     result=fields(meta,keys)
