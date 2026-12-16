@@ -219,11 +219,29 @@ def run_container(mode,packet=None):
     return subprocess.run(["sudo","docker","exec","-i",CONTAINER,"python3","-B","-"],
                           input="\n".join(pieces),text=True,stdout=subprocess.PIPE,check=False)
 
+def review_input(prompt):
+    # Reject invalid terminal input rather than silently repairing evidence.
+    while True:
+        try:
+            value=input(prompt)
+        except UnicodeDecodeError:
+            print("Invalid UTF-8 input. Re-enter this line.",file=sys.stderr)
+            continue
+        except (EOFError,KeyboardInterrupt):
+            raise SystemExit("\nReview stopped. Previously saved decisions remain unchanged.")
+        if any(0xD800<=ord(c)<=0xDFFF or c=="\ufffd" or ord(c)<32 or ord(c)==127 for c in value):
+            print("Invalid terminal characters. Re-enter this line.",file=sys.stderr)
+            continue
+        return value
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode",choices=("collect","review","simulate"))
     p.add_argument("packet",type=Path)
+    p.add_argument("--reviewer",help="Local reviewer name; review mode only")
     args=p.parse_args()
+    if args.reviewer is not None and args.mode!="review":
+        p.error("--reviewer is only valid in review mode")
     if args.mode=="collect":
         if args.packet.exists():
             raise SystemExit("Packet exists; will not overwrite")
@@ -237,8 +255,10 @@ def main():
             print(SAMPLES[sid],len(records))
     elif args.mode=="review":
         packet=read_packet(args.packet)
-        reviewer=input("Reviewer name (local only): ").strip()
-        if not reviewer:
+        reviewer=(args.reviewer if args.reviewer is not None else review_input("Reviewer name (local only): ")).strip()
+        if any(0xD800<=ord(c)<=0xDFFF or c=="\ufffd" or ord(c)<32 or ord(c)==127 for c in reviewer):
+            raise SystemExit("Invalid reviewer name")
+        if not reviewer or len(reviewer)>2048:
             raise SystemExit("Reviewer required")
         for sid,records in packet["groups"].items():
             for rec in records:
@@ -247,11 +267,11 @@ def main():
                 print("IMDb reference: https://www.imdb.com/title/"+f["episode_id"]+"/")
                 print("Check parent, actual episode title/translation, air date and conflicting identities.")
                 print("Current decision:",rec["decision"])
-                answer=input("Independently reviewed? [a]pprove / [r]eject / Enter skip: ").strip().lower()
+                answer=review_input("Independently reviewed? [a]pprove / [r]eject / Enter skip: ").strip().lower()
                 if answer not in ("a","r"):
                     continue
-                evidence=input("Actual evidence reference (URL and brief reason; no credentials): ").strip()
-                if not evidence:
+                evidence=review_input("Actual evidence reference (URL and brief reason; no credentials): ").strip()
+                if not evidence or len(evidence)>2048:
                     print("No evidence supplied; unchanged.")
                     continue
                 rec.update(decision="approved" if answer=="a" else "rejected",
