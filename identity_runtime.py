@@ -133,6 +133,9 @@ class RuntimeShadow:
                 return "ineligible"
             if key in self.cache:
                 self.cache.move_to_end(key)
+                if not self.cache[key][1]:
+                    self.stats["cooldown_hits"]+=1
+                    return "cooldown"
                 self.stats["cache_hits"]+=1
                 return "cached"
             if key in self.keys:
