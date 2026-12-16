@@ -14,6 +14,8 @@ SCHEMA_VERSION = 1
 IMDB_ID = re.compile(r"tt[0-9]+")
 GENERIC = re.compile(r"(?:episode|ep|part|chapter|folge|episodio|episódio|tập|第)\s*[\d\s.]+$")
 MAX_SERIES_ROWS = 20000
+# Verified pair-specific alias; never apply to other series or episode IDs.
+TITLE_ALIASES = {("tt0141842", 1, 1, "tt0705282", 1999): ("the sopranos", "pilot")}
 
 
 def valid_rating(value):
@@ -38,7 +40,9 @@ def pair(video):
 def title_key(value):
     if not isinstance(value, str):
         return ""
-    words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold())
+    normalized = unicodedata.normalize("NFKC", value).casefold().replace("&", " and ")
+    words = re.findall(r"[^\W_]+", normalized)
+    words = ["judgment" if word == "judgement" else word for word in words]
     result = " ".join(words)
     if not result or GENERIC.fullmatch(result) or result.isdecimal() or result in ("untitled", "tba", "tbd"):
         return ""
@@ -152,8 +156,10 @@ def enrich(meta, series_id, path, min_votes=20, today=None):
                 continue
             if not ids:
                 key = title_key(v.get("title") or v.get("name"))
-                if not key or row["year"] is None or key not in (
-                        title_key(row["title"]), title_key(row["original_title"])):
+                known = (title_key(row["title"]), title_key(row["original_title"]))
+                alias = TITLE_ALIASES.get((series_id, *p, row["episode_id"], row["year"]))
+                alias_ok = bool(alias and key == alias[0] and alias[1] in known)
+                if not key or row["year"] is None or (key not in known and not alias_ok):
                     stats["unverified_title_year"] += 1
                     continue
             if not valid_rating(row["rating"]) or row["votes"] is None or row["votes"] < min_votes:
