@@ -56,7 +56,7 @@ OLD_VERSION="$(python3 -B -c 'import ast,sys; m=ast.parse(open(sys.argv[1]).read
 [[ "$(compose config --images)" == "$OLD_IMAGE" ]] || {
   echo "Unexpected current Compose image; no changes made." >&2; exit 2;
 }
-for f in bridge.py compose.yml Dockerfile episode_ratings.py imdb_index_builder.py refresh_scheduler.py imdb_native.cpp dashboard.py web/index.html web/style.css web/app.js web/icon.svg; do
+for f in bridge.py compose.yml Dockerfile episode_ratings.py imdb_index_builder.py refresh_scheduler.py imdb_native.cpp dashboard.py source_config.py web/index.html web/style.css web/app.js web/icon.svg; do
   fetch "$REF" "$f" "$WORK/target/$f"
 done
 # Allow only the frozen stable runtime + packaging, never a moving branch.
@@ -65,17 +65,18 @@ while read -r expected f; do
     echo "Candidate source hash mismatch: $f" >&2; exit 2;
   }
 done <<'HASHES'
-da0e60570942b7eaca0a2ead4d791e3e3da6910a bridge.py
+984173af18b87af17964620570606ab2a6945c2c bridge.py
 469735a7139ac5977f098431abb166f2b4dbb06e compose.yml
-5a20b587c54a175f54b8faa2fe5a874da4a48c07 Dockerfile
+2b70fe57b34a885434c71787a4f316fc0b1d4fa8 Dockerfile
 7354f22e14ebdad104ebbf40682bae462eaa8da7 episode_ratings.py
 d313cb3d116f418f92e5c345f752297cd0fd019a imdb_index_builder.py
 4842b27b1a704f154eb8abc3124d4a2cb28047a3 refresh_scheduler.py
 d6ace29cd88fc9aa3395ab6b2956bbc5568102e5 imdb_native.cpp
-addba9c79151ca0e6ece87a2dcc80933518bcf3e dashboard.py
-97b48d3c690169f723147f1e0edd8d885d9e0012 web/index.html
-ee50d9d47c79a1ca96035b48d474c539c753774b web/style.css
-af2c32044e09a6a1804d87fad1bf6718e86b5262 web/app.js
+92f1ba1a74576f9c48c5d02b9b3fac90ffa5608f dashboard.py
+8312fa05cfb370e288ae8eb6906eed96e69135cc source_config.py
+e735881c00c68dbc09cf274d0b8efc4670402d23 web/index.html
+977db3492a8dba90b4ad03f2a9437bce4e7d11d1 web/style.css
+b323569642f9dfd685370c432706a9773b5aaf50 web/app.js
 ca21ec9a747c27843c3550932e15b6eb1b1b9e1e web/icon.svg
 HASHES
 python3 -B -c 'import pathlib,sys; [compile(p.read_bytes(),str(p),"exec") for p in pathlib.Path(sys.argv[1]).glob("*.py")]' "$WORK/target"
@@ -133,7 +134,10 @@ docker exec "$C" sh -c 'test -w /data && test -r /data/imdb-ratings.sqlite && te
 curl -fsS --max-time 6 http://127.0.0.1:18124/ui/ >/dev/null
 curl -fsS --max-time 6 http://127.0.0.1:18124/ui/api/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); assert s["version"]=="1.0.0" and s["health"]=="ok" and s["ratings"]["status"]=="ready"; print("Private console OK")'
+curl -fsS --max-time 6 http://127.0.0.1:18124/ui/api/sources |
+  python3 -B -c 'import json,sys; s=json.load(sys.stdin); assert s["primary"]["id"]=="sh" and s["primary"]["enabled"]; print("Source management OK")'
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:18123/ui/api/status)" == 404 ]]
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:18123/ui/api/sources)" == 404 ]]
 curl -fsS http://127.0.0.1:18123/ratings/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s["status"]=="ready"'
 curl -fsS http://127.0.0.1:18123/ratings/refresh/status |
