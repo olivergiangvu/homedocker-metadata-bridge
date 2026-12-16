@@ -24,11 +24,21 @@ ID=re.compile(r"tt[0-9]{1,16}")
 MAX_ROWS=4000
 MAX_PROJECTION=2*1024*1024
 MAX_BODY=8*1024*1024
-# One in-flight resolution per process. Existing final-cache single-flight
-# joins simultaneous requests for the same series.
-GATE=threading.BoundedSemaphore(1)
-POOL=ThreadPoolExecutor(max_workers=1,thread_name_prefix="rating-resolver")
+# Two active jobs; at most two callers waiting for admission. No executor backlog.
+# Existing final-cache single-flight joins identical series requests.
+GATE=threading.BoundedSemaphore(2)
+WAITERS=threading.BoundedSemaphore(2)
+POOL=ThreadPoolExecutor(max_workers=2,thread_name_prefix="rating-resolver")
 COOLDOWN={"trakt":0.0,"tmdb":0.0}
+COOLDOWN_LOCK=threading.Lock()
+
+def cooling(provider):
+    with COOLDOWN_LOCK:
+        return time.monotonic()<COOLDOWN[provider]
+
+def cool(provider,seconds):
+    with COOLDOWN_LOCK:
+        COOLDOWN[provider]=max(COOLDOWN[provider],time.monotonic()+seconds)
 LOG=logging.getLogger("provider_ratings")
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -331,7 +341,7 @@ class Client:
         self.calls=0
         self.degraded=False
     def get(self,provider,path):
-        if self.calls>=4 or time.monotonic()>=self.deadline or time.monotonic()<COOLDOWN[provider]:
+        if self.calls>=4 or time.monotonic()>=self.deadline or cooling(provider):
             self.degraded=True
             LOG.info("Provider resolver event=budget_or_cooldown provider=%s",provider)
             raise TimeoutError("provider budget")
@@ -365,16 +375,16 @@ class Client:
         except urllib.error.HTTPError as exc:
             self.degraded=True
             LOG.warning("Provider resolver event=http_error provider=%s status=%d",provider,exc.code)
-            if exc.code in (401,403): COOLDOWN[provider]=time.monotonic()+300
+            if exc.code in (401,403): cool(provider,300)
             elif exc.code==429:
                 retry=exc.headers.get("Retry-After","60")
-                COOLDOWN[provider]=time.monotonic()+max(60,int(retry) if retry.isascii() and retry.isdigit() and len(retry)<9 else 60)
-            else: COOLDOWN[provider]=time.monotonic()+30
+                cool(provider,max(60,int(retry) if retry.isascii() and retry.isdigit() and len(retry)<9 else 60))
+            else: cool(provider,30)
             raise ValueError("provider HTTP failure") from None
         except Exception as exc:
             self.degraded=True
             LOG.warning("Provider resolver event=request_failed provider=%s kind=%s",provider,type(exc).__name__)
-            COOLDOWN[provider]=time.monotonic()+30
+            cool(provider,30)
             raise ValueError("provider unavailable") from None
 
 def resolve(meta,sid,rows,client,today,minimum,imdb_minimum,primary):
@@ -401,6 +411,11 @@ def resolve(meta,sid,rows,client,today,minimum,imdb_minimum,primary):
     primary.set_result(plan)
     unresolved=missing(meta,sid,today,plan)
     if not unresolved or not client.tmdb_key or client.deadline-time.monotonic()<1.4:
+        return plan
+    if cooling("tmdb"):
+        # Optional provider is unavailable. Preserve the primary result.
+        client.degraded=True
+        LOG.info("Provider resolver event=tmdb_cooldown_skipped")
         return plan
     # One TMDB season per request, targeted by unresolved airing dates.
     # Numeric season is only a fetch hint, never proof of episode identity.
@@ -468,11 +483,19 @@ def enrich(meta,sid,path,imdb_minimum,*,trakt_key,tmdb_key="",minimum=20,budget=
         if not missing(p,sid,today):
             status.update(reason="no_eligible")
             return C.Counter()
-        if not GATE.acquire(blocking=False):
+        acquired=GATE.acquire(blocking=False)
+        if not acquired and WAITERS.acquire(blocking=False):
+            try:
+                # Wait briefly, within the original caller budget.
+                allowance=min(1.2,max(0,deadline-time.monotonic()-1.8))
+                if allowance>0:
+                    acquired=GATE.acquire(timeout=allowance)
+            finally:
+                WAITERS.release()
+        if not acquired:
             status.update(retry=True,reason="busy")
             LOG.info("Provider resolver event=busy")
             return C.Counter()
-        acquired=True
         token=generation(path)
         primary=Future()
         f=POOL.submit(_job,p,sid,path,token,today,minimum,imdb_minimum,trakt_key,tmdb_key,deadline-.1,primary)
@@ -503,6 +526,10 @@ def enrich(meta,sid,path,imdb_minimum,*,trakt_key,tmdb_key="",minimum=20,budget=
         for v,item in targets:
             v.update(item)
             stats[item["ratingSource"]]+=1
+        # A useful partial response should not repeatedly reload the whole
+        # Trakt show simply because optional TMDB was unavailable.
+        if status["retry"]:
+            status["retry_ttl"]=60
         return stats
     except Exception as exc:
         status.update(retry=True,reason="exception")
