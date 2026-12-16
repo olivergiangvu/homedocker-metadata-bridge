@@ -29,7 +29,7 @@ jobs:
           test "$(git hash-object refresh_scheduler.py)" = 4842b27b1a704f154eb8abc3124d4a2cb28047a3
           test "$(git hash-object imdb_native.cpp)" = d6ace29cd88fc9aa3395ab6b2956bbc5568102e5
       - name: Compile Python sources
-        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py scripts tests
+        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py source_config.py scripts tests
       - name: Compile native refresh helper and run offline tests
         run: |
           g++ -std=c++17 -O3 -Wall -Wextra imdb_native.cpp -o /tmp/imdb-native -lsqlite3 -lz
