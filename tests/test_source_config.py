@@ -1,4 +1,5 @@
 import importlib.util
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,11 @@ class SourceTests(unittest.TestCase):
     def change(self,action,**kwargs):
         return self.s.change({"action":action,"revision":self.s.view()["revision"],**kwargs})
 
+    def approve(self):
+        lock=self.s.prepare_apply(self.s.view()["revision"])
+        lock.close()
+        self.s=sc.Store(self.path,SH,SH2)
+
     def test_defaults_and_token_private(self):
         self.assertEqual(list(self.s.bases()),["sh","tvdb"])
         self.assertFalse(self.s.path.exists())
@@ -48,6 +54,9 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(self.s.pending_path.stat().st_mode & 0o777,0o600)
         self.s=sc.Store(self.path,SH,SH2)
         self.s.activate_pending()
+        self.assertNotIn(sid,self.s.bases())  # unrelated restart does not apply draft
+        self.approve()
+        self.s.activate_pending()
         self.assertIn(sid,self.s.bases())
         self.assertEqual(self.s.bases()["sh"],SH.removesuffix("/manifest.json"))
         self.assertFalse(self.s.view()["pending_restart"])
@@ -57,9 +66,11 @@ class SourceTests(unittest.TestCase):
         self.change("edit",id="tvdb",name="Renamed",url="")
         self.assertEqual(self.s.view()["secondary"][0]["name"],"Renamed")
         self.change("toggle",id="tvdb",enabled=False)
+        self.approve()
         self.s.activate_pending()
         self.assertEqual(list(self.s.bases()),["sh"])
         self.change("delete",id="tvdb")
+        self.approve()
         self.s.activate_pending()
         self.assertEqual(self.s.view()["secondary"],[])
         self.assertEqual(list(self.s.bases()),["sh"])
@@ -70,6 +81,7 @@ class SourceTests(unittest.TestCase):
                 self.change(action,id="sh",**kw)
         with patch.object(sc,"probe",return_value=MANIFEST):
             self.change("edit",id="sh",name="Replacement",url=NEW,confirm_primary=True)
+        self.approve()
         with patch.object(sc,"probe",side_effect=sc.ConfigError("unavailable")):
             self.s.activate_pending()
         self.assertTrue(self.s.activation_error)
@@ -158,3 +170,31 @@ class SourceTests(unittest.TestCase):
         del b.BASES[sid]
         self.assertIsNone(b.resolve_catalog("series",b.proxied_catalog_id(sid,"extra")))
         self.assertIsNone(b.request_json(sid,"manifest.json"))
+
+    def test_apply_respects_scheduler_lock_and_stale_revision(self):
+        self.change("toggle",id="tvdb",enabled=False)
+        with (self.path/".scheduler.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaisesRegex(sc.ConfigError,"refresh is running"):
+                self.s.prepare_apply(self.s.view()["revision"])
+        self.assertFalse(self.s.apply_path.exists())
+        with self.assertRaises(sc.ConfigError):
+            self.s.prepare_apply("stale")
+        self.approve()
+        self.s.activate_pending()
+        self.assertFalse(self.s.view()["pending_restart"])
+        self.assertEqual(self.s.view()["revision"],self.s.view()["active_revision"])
+        self.assertFalse(self.s.apply_path.exists())
+
+    def test_manifest_defaults_seed_and_full_url(self):
+        v=self.s.view()
+        self.assertEqual(v["addon_manifest"],"http://127.0.0.1:18123/manifest.json")
+        self.assertFalse(v["manifest_configured"])
+        self.s.seed_manifest("https://example.invalid:18453/manifest.json")
+        self.assertTrue(self.s.view()["manifest_configured"])
+        self.assertEqual(self.s.view()["addon_manifest"],"https://example.invalid:18453/manifest.json")
+        v=self.change("manifest",url="https://another.invalid/manifest.json")
+        self.assertEqual(v["addon_manifest"],"https://another.invalid/manifest.json")
+        with self.assertRaises(sc.ConfigError):
+            self.change("manifest",url="http://127.0.0.1:18124/ui/")
+        self.assertFalse(self.s.view()["pending_restart"])
