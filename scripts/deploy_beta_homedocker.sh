@@ -67,7 +67,7 @@ fetch "$REF" bridge.py bridge.py.beta-new
 fetch "$REF" compose.yml "$CF.beta-new"
 NEW_BRIDGE="$(blob bridge.py.beta-new)"
 NEW_COMPOSE="$(blob "$CF.beta-new")"
-[[ "$OLD_COMPOSE" == 2bfdd971dd20d62f2504a399bc14942fe4bbc16f || "$OLD_COMPOSE" == a6dc6c5fa9a7098da72ca8a721f83d667aeba7da || "$OLD_COMPOSE" == 1e8a8f51f2085addec83406d9f1a1ce27a34f25e || "$OLD_COMPOSE" == 1fe4b505ba6e0987e24a3a523ce904e733d8a2b8 || "$OLD_COMPOSE" == 44ad1718fceb8320aba7eeb98128cd87ac5984e9 || "$OLD_COMPOSE" == aba56e1e160ebeef45242c94f0292f24f8281fbc || "$OLD_COMPOSE" == "$NEW_COMPOSE" ]] &&
+[[ "$OLD_COMPOSE" == 2bfdd971dd20d62f2504a399bc14942fe4bbc16f || "$OLD_COMPOSE" == a6dc6c5fa9a7098da72ca8a721f83d667aeba7da || "$OLD_COMPOSE" == 1e8a8f51f2085addec83406d9f1a1ce27a34f25e || "$OLD_COMPOSE" == 1fe4b505ba6e0987e24a3a523ce904e733d8a2b8 || "$OLD_COMPOSE" == 44ad1718fceb8320aba7eeb98128cd87ac5984e9 || "$OLD_COMPOSE" == aba56e1e160ebeef45242c94f0292f24f8281fbc || "$OLD_COMPOSE" == 998848e4c11dee343817808b4bd9d72deced2ccc || "$OLD_COMPOSE" == "$NEW_COMPOSE" ]] &&
 [[ "$OLD_BRIDGE" == fe7c3046017b2b7aeea4767073dba300b0a101a9 ||
    "$OLD_BRIDGE" == 7382d9f7ea75f8baa2f688f7dccc9c147ec9fc5e ||
    "$OLD_BRIDGE" == 1b9d0fb42991bc93e1558874b258e884cd766f5f ||
@@ -76,19 +76,20 @@ NEW_COMPOSE="$(blob "$CF.beta-new")"
    "$OLD_BRIDGE" == 972728a1553fa1b6e691e0974fb0f10c2a539c7e ||
    "$OLD_BRIDGE" == db079147f292d71cd721c40baf1f1a7a079dce7b ||
    "$OLD_BRIDGE" == a13193073565f4c2adfb435738d166fa66e96136 ||
+   "$OLD_BRIDGE" == 2c82521862ea59320cff59ba58b535dea4843a74 ||
    "$OLD_BRIDGE" == "$NEW_BRIDGE" ]] || {
   printf 'Unknown local source; stopped before replacing it. bridge=%s compose=%s\n' "$OLD_BRIDGE" "$OLD_COMPOSE" >&2; exit 2;
 }
 echo "=== Build immutable application image from pinned GitHub commit ==="
 BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "$BUILD_DIR"' EXIT
-for file in Dockerfile episode_ratings.py imdb_index_builder.py refresh_scheduler.py; do
+for file in Dockerfile episode_ratings.py imdb_index_builder.py refresh_scheduler.py imdb_native.cpp; do
   fetch "$REF" "$file" "$BUILD_DIR/$file"
 done
 cp bridge.py.beta-new "$BUILD_DIR/bridge.py"
 python3 -B -c 'import pathlib,sys; [compile(p.read_bytes(),str(p),"exec") for p in pathlib.Path(sys.argv[1]).glob("*.py")]' "$BUILD_DIR"
 EPISODE_RATINGS_ENABLED=1 docker compose --project-directory "$ROOT" -p "$PROJECT" -f "$CF.beta-new" config -q
-IMAGE=homedocker-metadata-bridge:0.5.0-rc.4
+IMAGE=homedocker-metadata-bridge:0.5.0-rc.5
 docker build --label "org.opencontainers.image.revision=$REF" -t "$IMAGE" "$BUILD_DIR"
 echo "=== Preserve existing compact database; no rebuild during deploy ==="
 [[ -s "$ROOT/ratings-data/imdb-ratings.sqlite" ]] || { echo "Existing snapshot missing; use fresh install procedure instead."; exit 2; }
@@ -147,11 +148,11 @@ if new != s:
 PY
 compose config -q
 compose up -d --no-deps --force-recreate --no-build --pull never "$SERVICE"
-health 0.5.0-rc.4
+health 0.5.0-rc.5
 curl -fsS http://127.0.0.1:18123/ratings/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s["status"]=="ready"'
 [[ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$CONTAINER")" == "$REF" ]] || { echo "Image revision mismatch"; false; }
-docker exec "$CONTAINER" sh -c 'test -w /data && test -r /data/imdb-ratings.sqlite'
+docker exec "$CONTAINER" sh -c 'test -w /data && test -r /data/imdb-ratings.sqlite && test -x /app/imdb-native'
 curl -fsS http://127.0.0.1:18123/ratings/refresh/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s.get("phase") != "state_unavailable"'
 curl -fsS http://127.0.0.1:18123/cache/status | python3 -B -c 'import json,sys; print(json.dumps(json.load(sys.stdin)))'
