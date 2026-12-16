@@ -26,6 +26,7 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(s.weekly_slot(monday.timestamp()-1), int((monday-dt.timedelta(days=7)).timestamp()))
 
     def test_existing_fresh_snapshot_does_not_rebuild(self):
+        self.db.touch()
         with patch.object(s, "snapshot_fresh", return_value=True):
             self.assertEqual(self.tick(lambda _: self.fail("unexpected build")), "success")
         self.assertEqual(s.read_state(self.state)["attempts"], 0)
@@ -50,7 +51,7 @@ class SchedulerTests(unittest.TestCase):
     def test_success_stops_retry(self):
         self.assertEqual(self.tick(lambda _: False), "retry")
         self.now += 1800
-        self.assertEqual(self.tick(lambda _: True), "success")
+        self.assertEqual(self.tick(lambda db: db.touch() or True), "success")
         self.now += 1800
         self.assertEqual(self.tick(lambda _: self.fail("unexpected retry")), "success")
 
@@ -96,3 +97,8 @@ class SchedulerTests(unittest.TestCase):
         self.assertNotIn("cpus:", compose)
         self.assertNotIn("mem_limit:", compose)
         self.assertIn("SQLITE_TMPDIR", compose)
+
+    def test_missing_snapshot_after_success_bootstraps(self):
+        s.save_state(self.state, {"slot":s.weekly_slot(self.now),"attempts":1,"phase":"success","next_at":self.now})
+        self.assertEqual(self.tick(lambda db: db.touch() or True), "success")
+        self.assertTrue(self.db.is_file())
