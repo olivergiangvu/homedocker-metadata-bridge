@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Reinstall the exact owner-approved v0.5.0 image; also the stable rollback path.
+# Activate or roll back to the exact owner-approved v1.0.0 stable runtime.
 set -Eeuo pipefail
-[[ $# == 1 && "$EUID" == 0 && "$1" =~ ^[0-9a-f]{40}$ ]] || {
-  echo "Usage: sudo bash deploy_stable_homedocker.sh <v0.5.0 release commit SHA>" >&2; exit 2;
+[[ $# -ge 1 && $# -le 2 && "$EUID" == 0 && "$1" =~ ^[0-9a-f]{40}$ ]] || {
+  echo "Usage: sudo bash deploy_stable_homedocker.sh <v1.0.0 release commit SHA> [existing public manifest URL]" >&2; exit 2;
 }
 REF="$1"
+MANIFEST="${2:-}"
 REPO=https://raw.githubusercontent.com/olivergiangvu/homedocker-metadata-bridge
 C=homedocker-metadata-bridge
-TARGET=homedocker-metadata-bridge:0.5.0
+TARGET=homedocker-metadata-bridge:1.0.0
 ROOT="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$C")"
 CF="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$C")"
 PROJECT="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$C")"
@@ -43,7 +44,7 @@ health() {
 }
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-mkdir "$WORK/target" "$WORK/old"
+mkdir -p "$WORK/target/web" "$WORK/old"
 # The previous sources come from their pinned GitHub revision, not local backups.
 fetch "$OLD_REF" bridge.py "$WORK/old/bridge.py"
 fetch "$OLD_REF" compose.yml "$WORK/old/compose.yml"
@@ -56,7 +57,7 @@ OLD_VERSION="$(python3 -B -c 'import ast,sys; m=ast.parse(open(sys.argv[1]).read
 [[ "$(compose config --images)" == "$OLD_IMAGE" ]] || {
   echo "Unexpected current Compose image; no changes made." >&2; exit 2;
 }
-for f in bridge.py compose.yml Dockerfile episode_ratings.py imdb_index_builder.py refresh_scheduler.py imdb_native.cpp; do
+for f in bridge.py compose.yml Dockerfile episode_ratings.py imdb_index_builder.py refresh_scheduler.py imdb_native.cpp dashboard.py source_config.py web/index.html web/style.css web/app.js web/icon.svg; do
   fetch "$REF" "$f" "$WORK/target/$f"
 done
 # Allow only the frozen stable runtime + packaging, never a moving branch.
@@ -65,15 +66,27 @@ while read -r expected f; do
     echo "Stable source hash mismatch: $f" >&2; exit 2;
   }
 done <<'HASHES'
-93031edd873ad23d4252dc9a11f874e24ac5e2ce bridge.py
-a85b950107896e6d2fb1f24121c5804aa2f1ecc8 compose.yml
-c337f0fb0a39c9939ddd11efb3bc1a7132b3ba68 Dockerfile
+c7ca2fb7b2cb90a33a10253e54e86a8813088d83 bridge.py
+469735a7139ac5977f098431abb166f2b4dbb06e compose.yml
+2b70fe57b34a885434c71787a4f316fc0b1d4fa8 Dockerfile
 7354f22e14ebdad104ebbf40682bae462eaa8da7 episode_ratings.py
 d313cb3d116f418f92e5c345f752297cd0fd019a imdb_index_builder.py
 4842b27b1a704f154eb8abc3124d4a2cb28047a3 refresh_scheduler.py
 d6ace29cd88fc9aa3395ab6b2956bbc5568102e5 imdb_native.cpp
+2d8e13416fe3476fb3bbdabd57955444dd25f73e dashboard.py
+5bc489dfa08d9d6483c33d2d1090859cec982921 source_config.py
+e735881c00c68dbc09cf274d0b8efc4670402d23 web/index.html
+977db3492a8dba90b4ad03f2a9437bce4e7d11d1 web/style.css
+be1dacb934ee165d1192beb8542e493e3a75a640 web/app.js
+ca21ec9a747c27843c3550932e15b6eb1b1b9e1e web/icon.svg
 HASHES
 python3 -B -c 'import pathlib,sys; [compile(p.read_bytes(),str(p),"exec") for p in pathlib.Path(sys.argv[1]).glob("*.py")]' "$WORK/target"
+if [[ -n "$MANIFEST" ]]; then
+  MANIFEST="$(PYTHONPATH="$WORK/target" python3 -B -c 'import source_config as s,sys; print(s.addon_base(sys.argv[1])+"/manifest.json")' "$MANIFEST")"
+  # Confirm the existing route serves this addon before provisioning its copy link.
+  curl -fsS --max-time 45 "$MANIFEST" |
+    python3 -B -c 'import json,sys; assert json.load(sys.stdin)["id"]=="com.homedocker.metadata-bridge"'
+fi
 docker compose --project-directory "$ROOT" -p "$PROJECT" -f "$WORK/target/compose.yml" config -q
 DB="$ROOT/ratings-data/imdb-ratings.sqlite"
 [[ -s "$DB" && -f "$ROOT/ratings-data/.scheduler.lock" ]] || {
@@ -82,6 +95,7 @@ DB="$ROOT/ratings-data/imdb-ratings.sqlite"
 # Hold the same advisory lock as the in-image scheduler across recreation.
 exec 9<>"$ROOT/ratings-data/.scheduler.lock"
 flock -n 9 || { echo "Refresh running; retry deployment after it completes." >&2; exit 2; }
+[[ ! -e "$ROOT/ratings-data/sources.apply.json" ]] || { echo "Source activation pending; finish or discard it before deployment." >&2; exit 2; }
 PYTHONPATH="$WORK/target" python3 -B -c 'import sys,json; sys.path.insert(0,sys.argv[1]); import episode_ratings as e; s=e.status(sys.argv[2]); print(json.dumps(s)); assert s["status"]=="ready"' "$WORK/target" "$DB"
 DB_BEFORE="$(stat -c '%d:%i:%s:%Y' "$DB")"
 ENV_BEFORE="$(sha256sum .env)"
@@ -89,13 +103,13 @@ OVERRIDES_BEFORE="$(sha256sum overrides.json)"
 # Stable install must preserve existing feature flags, never force-edit .env.
 docker compose --project-directory "$ROOT" -p "$PROJECT" -f "$WORK/target/compose.yml" config --format json |
   python3 -B -c 'import json,sys; e=json.load(sys.stdin)["services"]["metadata-bridge"]["environment"]; assert str(e["EPISODE_RATINGS_ENABLED"]).lower() in ("1","true","yes","on"), "Existing ratings must be enabled"; assert str(e["IMDB_REFRESH_ENABLED"]).lower() in ("1","true","yes","on"), "Existing refresh must be enabled"'
-echo "=== Build/reuse pinned stable image; no database rebuild ==="
+echo "=== Build/reuse pinned stable v1.0 image; no database rebuild ==="
 if [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$TARGET" 2>/dev/null || true)" != "$REF" ]]; then
   docker build --label "org.opencontainers.image.revision=$REF" -t "$TARGET" "$WORK/target"
 fi
 SWAPPED=0
 restore_previous() {
-  echo "Stable activation failed; restoring the previously running verified image." >&2
+  echo "v1.0 activation failed; restoring the previously running verified image." >&2
   docker tag "$OLD_ID" "$OLD_IMAGE" || return 1
   install -m 0644 "$WORK/old/bridge.py" bridge.py.restore || return 1
   install -m 0644 "$WORK/old/compose.yml" "$CF.restore" || return 1
@@ -121,18 +135,29 @@ install -m 0644 "$WORK/target/compose.yml" "$CF.stable-new"
 mv -f bridge.py.stable-new bridge.py
 mv -f "$CF.stable-new" "$CF"
 compose up -d --no-deps --force-recreate --no-build --pull never "$SERVICE"
-health 0.5.0
+health 1.0.0
 [[ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$C")" == "$REF" ]]
 docker exec "$C" sh -c 'test -w /data && test -r /data/imdb-ratings.sqlite && test -x /app/imdb-native'
+# The private console is deliberately absent on the public addon port.
+curl -fsS --max-time 6 http://127.0.0.1:18124/ui/ >/dev/null
+curl -fsS --max-time 6 http://127.0.0.1:18124/ui/api/status |
+  python3 -B -c 'import json,sys; s=json.load(sys.stdin); assert s["version"]=="1.0.0" and s["health"]=="ok" and s["ratings"]["status"]=="ready"; print("Private console OK")'
+curl -fsS --max-time 6 http://127.0.0.1:18124/ui/api/sources |
+  python3 -B -c 'import json,sys; s=json.load(sys.stdin); assert s["active_primary"]["id"]=="sh" and s["active_primary"]["enabled"] and not s["applying"] and not s["activation_error"]; print("Source management OK")'
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:18123/ui/api/status)" == 404 ]]
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:18123/ui/api/sources)" == 404 ]]
 curl -fsS http://127.0.0.1:18123/ratings/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s["status"]=="ready"'
 curl -fsS http://127.0.0.1:18123/ratings/refresh/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s.get("phase")!="state_unavailable"'
 [[ "$(stat -c '%d:%i:%s:%Y' "$DB")" == "$DB_BEFORE" ]]
 [[ "$(sha256sum .env)" == "$ENV_BEFORE" && "$(sha256sum overrides.json)" == "$OVERRIDES_BEFORE" ]]
+if [[ -n "$MANIFEST" ]]; then
+  docker exec "$C" python3 -B -c 'import os,sys; from pathlib import Path; import source_config as s; store=s.Store(Path(os.environ["EPISODE_RATINGS_PATH"]).parent,os.environ["SH_MANIFEST_URL"],os.environ["SH2_MANIFEST_URL"]); print("Manifest configured:",store.seed_manifest(sys.argv[1])+"/manifest.json")' "$MANIFEST"
+fi
 printf '%s\n' "$REF" > "$ROOT/ratings-data/deployed-ref"
 SWAPPED=0
 trap - ERR
-echo "Stable v0.5.0 activated: $REF"
+echo "Stable v1.0.0 activated: $REF"
 echo "Database inode/size/mtime and private configuration unchanged."
 flock -u 9
