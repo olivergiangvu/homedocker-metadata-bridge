@@ -18,6 +18,10 @@ Edit the private .env and recreate only the existing service with docker compose
 
 All three are off by default. When using catalog passthrough, select Bridge Metadata + Catalog in AIOStreams and remove overlapping source catalogs/search resources where appropriate; preserve SH Watch State and catalog order. Do not automatically enable every catalog. See [catalog cutover](CATALOG_PASSTHROUGH_CUTOVER.md) for resource migration and rollback. English details need the original Chinese/HK addon Catalog enabled and its Metadata disabled; see [language/year options](CHINESE_SERIES_YEAR_HINT.md).
 
+## IMDb episode ratings
+
+Set EPISODE_RATINGS_ENABLED=1 and IMDB_REFRESH_ENABLED=1 to enable the in-image builder and weekly schedule (Monday 04:20 UTC+07). Three attempts per weekly cycle, 30 minutes between failures, persisted state; no host timer. The old snapshot stays readable until validated replacement. Inspect /ratings/status and /ratings/refresh/status. Manual refresh: `docker exec homedocker-metadata-bridge python3 -B /app/refresh_scheduler.py --run-now`. Do not invoke it during a release activation or when a refresh is already running. The official datasets are for non-commercial use subject to IMDb terms.
+
 ## Check or troubleshoot
 
 ```bash
@@ -36,6 +40,13 @@ curl -fsS http://127.0.0.1:18123/health
 
 ## Updates and rollback
 
-Back up the checkout, private .env, overrides.json and AIOStreams configuration. Select a reviewed stable tag rather than a moving branch, review changes, and recreate only the Bridge service. Confirm health, manifest, known metadata, catalog and playback/watch-state continuity. Keep the previous tagged source and private configuration for rollback. Restore prior resource selection if the Bridge is disabled. Do not use docker compose down -v or modify unrelated services.
+For the existing image-based HomeDocker installation (RC.5 or a later verified, schema-1-compatible beta), use the exact stable release commit as REF, not a branch. The same command activates stable or rolls a later compatible beta back to stable:
+
+```bash
+REF=<exact-v0.5.0-release-commit>
+curl -fsSL "https://raw.githubusercontent.com/olivergiangvu/homedocker-metadata-bridge/$REF/scripts/deploy_stable_homedocker.sh" | sudo bash -s -- "$REF"
+```
+
+The helper verifies source and image provenance, acquires the scheduler lock, builds/reuses the pinned image, recreates only the existing service, checks health and database inode/size/mtime and private configuration hashes. It restores the previously verified image on activation failure. No database rebuild, no data removal, no .env mutation. A refresh in progress blocks deployment; do not kill it. Keep the prior image until acceptance. After unlocking, the normal weekly schedule resumes. A newer incompatible DB schema or unknown local source requires explicit migration review. Fresh installations follow INSTALL.md; pre-image installations require a separately reviewed migration (v0.4.6 is historical). Never use docker compose down -v. Confirm known metadata, catalog and playback/watch-state continuity after activation. No routine source backup is needed; use immutable tags. Back up irreplaceable private data when a migration risks it.
 
 Keep manifest URLs, API keys and private configuration out of logs/issues. [Release history](https://github.com/olivergiangvu/homedocker-metadata-bridge/releases).
