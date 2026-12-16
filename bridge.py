@@ -1308,13 +1308,24 @@ def enrich_series_detail(meta, media_id, *, anime_route=False):
     if PROVIDER_RATINGS_ENABLED and not stats["index_unavailable"] and re.fullmatch(r"tt[0-9]+", media_id) and meta.get("id") == imdb_id:
         try:
             import provider_ratings
+            outcome = {}
             added = provider_ratings.enrich(meta, imdb_id, EPISODE_RATINGS_PATH,
-                EPISODE_RATINGS_MIN_VOTES, trakt_key=TRAKT_CLIENT_ID, tmdb_key=TMDB_API_KEY)
+                EPISODE_RATINGS_MIN_VOTES, trakt_key=TRAKT_CLIENT_ID, tmdb_key=TMDB_API_KEY,
+                outcome=outcome)
+            if outcome.get("retry"):
+                trace = getattr(DETAIL_TRACE, "value", None)
+                if trace is not None:
+                    trace["deadline"] = min(trace["deadline"], time.monotonic() + 5)
+            LOG.info("Provider resolver result=%s retry=%s additions=%d",
+                outcome.get("reason", "unknown"), bool(outcome.get("retry")), sum(added.values()))
             if added:
                 dashboard.observe_enrichment(ratings_added=sum(added.values()))
                 LOG.info("Provider rating additions imdb=%d trakt=%d tmdb=%d", added["imdb"], added["trakt"], added["tmdb"])
         except Exception:
             LOG.warning("Provider ratings unavailable; preserving local metadata")
+            trace = getattr(DETAIL_TRACE, "value", None)
+            if trace is not None:
+                trace["deadline"] = min(trace["deadline"], time.monotonic() + 5)
 
 
 FINAL_FLIGHTS = {}
