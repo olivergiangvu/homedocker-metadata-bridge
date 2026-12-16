@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import subprocess
+import signal
 import sys
 import tempfile
 import threading
@@ -98,10 +99,20 @@ def scheduler_lock(directory):
 
 def execute_builder(db):
     # The child has its own lower CPU scheduling priority, not the HTTP server.
-    result = subprocess.run(
-        [sys.executable, "-B", str(Path(__file__).with_name("imdb_index_builder.py")),
-         "--output", str(db), "--low-priority"], timeout=TIMEOUT, check=False)
-    return result.returncode == 0
+    # A timed-out builder can own a native child. Terminate its entire
+    # process group before releasing the scheduler lock.
+    command = [sys.executable, "-B", str(Path(__file__).with_name("imdb_index_builder.py")),
+               "--output", str(db), "--low-priority"]
+    with subprocess.Popen(command, start_new_session=True) as child:
+        try:
+            return child.wait(timeout=TIMEOUT) == 0
+        except BaseException:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
+            raise
 
 
 def tick(db, force=False, clock=time.time, runner=execute_builder):
