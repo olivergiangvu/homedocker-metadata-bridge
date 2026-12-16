@@ -64,9 +64,10 @@ fetch "$REF" bridge.py bridge.py.beta-new
 fetch "$REF" compose.yml "$CF.beta-new"
 NEW_BRIDGE="$(blob bridge.py.beta-new)"
 NEW_COMPOSE="$(blob "$CF.beta-new")"
-[[ "$OLD_COMPOSE" == 2bfdd971dd20d62f2504a399bc14942fe4bbc16f || "$OLD_COMPOSE" == "$NEW_COMPOSE" ]] &&
+[[ "$OLD_COMPOSE" == 2bfdd971dd20d62f2504a399bc14942fe4bbc16f || "$OLD_COMPOSE" == a6dc6c5fa9a7098da72ca8a721f83d667aeba7da || "$OLD_COMPOSE" == "$NEW_COMPOSE" ]] &&
 [[ "$OLD_BRIDGE" == fe7c3046017b2b7aeea4767073dba300b0a101a9 ||
    "$OLD_BRIDGE" == 7382d9f7ea75f8baa2f688f7dccc9c147ec9fc5e ||
+   "$OLD_BRIDGE" == 1b9d0fb42991bc93e1558874b258e884cd766f5f ||
    "$OLD_BRIDGE" == "$NEW_BRIDGE" ]] || {
   printf 'Unknown local source; stopped before replacing it. bridge=%s compose=%s\n' "$OLD_BRIDGE" "$OLD_COMPOSE" >&2; exit 2;
 }
@@ -77,11 +78,8 @@ runuser -u "$OWNER" -- test -r "$ROOT/imdb_index_builder.py"
 runuser -u "$OWNER" -- test -w "$ROOT/ratings-data"
 python3 -B -c 'import pathlib,sys; [compile(pathlib.Path(p).read_bytes(),p,"exec") for p in sys.argv[1:]]' bridge.py.beta-new episode_ratings.py imdb_index_builder.py
 EPISODE_RATINGS_ENABLED=1 docker compose --project-directory "$ROOT" -p "$PROJECT" -f "$CF.beta-new" config -q
-echo "=== Build or reuse the integrated IMDb index ==="
-if ! python3 -B -c 'import episode_ratings as e,sys; s=e.status(sys.argv[1]); assert s["status"]=="ready" and s["age_seconds"]<86400' "$ROOT/ratings-data/imdb-ratings.sqlite" 2>/dev/null; then
-  runuser -u "$OWNER" -- nice -n 15 ionice -c 3 python3 -B "$ROOT/imdb_index_builder.py" --output "$ROOT/ratings-data/imdb-ratings.sqlite"
-fi
-python3 -B -c 'import episode_ratings as e,sys,json; s=e.status(sys.argv[1]); print(json.dumps(s)); assert s["status"]=="ready"' "$ROOT/ratings-data/imdb-ratings.sqlite"
+echo "=== Reuse existing IMDb index; deployment never rebuilds it ==="
+python3 -B -c 'import episode_ratings as e,sys,json; s=e.status(sys.argv[1]); print(json.dumps(s)); assert s["status"]=="ready", "Initialize/repair the IMDb index separately before deploying to this existing installation"' "$ROOT/ratings-data/imdb-ratings.sqlite"
 SWAPPED=0
 on_error() {
   local rc=$?
@@ -120,9 +118,10 @@ if new != s:
 PY
 compose config -q
 compose up -d --no-deps --force-recreate "$SERVICE"
-health 0.5.0-beta.1
+health 0.5.0-beta.2
 curl -fsS http://127.0.0.1:18123/ratings/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s["status"]=="ready"'
+curl -fsS http://127.0.0.1:18123/cache/status | python3 -B -c 'import json,sys; print(json.dumps(json.load(sys.stdin)))'
 printf '%s\n' "$REF" > "$ROOT/ratings-data/deployed-ref"
 SWAPPED=0
 trap - ERR
