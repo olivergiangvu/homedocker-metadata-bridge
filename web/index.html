@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Metadata Aggregator · Console</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar">
+<a class="brand" href="./"><img src="icon.svg" alt="" width="42" height="42"><span><strong>Metadata<br>Aggregator</strong><small>for AIOStreams</small></span></a>
+<div class="nav-label">WORKSPACE</div>
+<nav aria-label="Console pages">
+<button data-page="overview" aria-current="page"><span class="nav-icon">◫</span>Overview</button>
+<button data-page="providers"><span class="nav-icon">⇄</span>Providers &amp; Catalogs</button>
+<button data-page="cache"><span class="nav-icon">▤</span>Cache &amp; Performance</button>
+<button data-page="ratings"><span class="nav-icon">★</span>IMDb &amp; Refresh</button>
+<button data-page="system"><span class="nav-icon">⌁</span>System &amp; Diagnostics</button>
+<button data-page="sources"><span class="nav-icon">＋</span>Sources &amp; Manifest</button>
+<button data-page="settings"><span class="nav-icon">⚙</span>Configuration</button>
+</nav>
+<div class="sidebar-foot"><span class="dot" id="side-dot"></span><span id="side-status">Connecting</span><small>Private console</small></div>
+</aside>
+<main>
+<header class="topbar"><div><p class="eyebrow">HOMEDOCKER / MEDIA</p><h1 id="page-title">Overview</h1><p class="subtitle" id="page-subtitle">Live application observability</p></div><div class="tools"><div class="theme-control"><label for="theme">Theme</label><select id="theme" title="System follows your device appearance"><option value="system">Auto (System)</option><option value="light">Light</option><option value="dark">Dark</option></select></div><button id="reload" title="Fetch latest metrics">Refresh</button></div></header>
+<div id="connection" role="status" class="connection">Connecting to the local service…</div>
+<section id="content" aria-label="Monitoring data"><div class="empty">Waiting for the first snapshot.</div></section>
+<footer><span id="updated">Waiting for data</span><span>Metadata Aggregator · Private console</span></footer>
+</main>
+</div>
+</body>
+</html>

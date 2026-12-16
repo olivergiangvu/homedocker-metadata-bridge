@@ -5,3 +5,7 @@
 !imdb_index_builder.py
 !refresh_scheduler.py
 !imdb_native.cpp
+!dashboard.py
+!web/
+!web/**
+!source_config.py

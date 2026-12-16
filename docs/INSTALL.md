@@ -1,67 +1,52 @@
-# Install Metadata Bridge
+# Install Metadata Aggregator v1.0.0
 
-[Home](../README.md) · [Usage](USER-GUIDE.md)
+[Home](../README.md) · [User guide](USER-GUIDE.md)
 
-## 1. Prepare your existing services
+## 1. Fresh installation
 
-You need Docker Compose on Linux, AIOStreams and two configured AIOMetadata manifest URLs. Use a TMDB-oriented profile as primary (SH) and a TVDB-oriented profile as secondary (SH2). Copy each complete Manifest URL from its existing addon configuration. Treat URLs containing profile tokens as credentials.
-
-Back up/export the existing AIOStreams configuration before changing any addon resources. Do not remove its existing tracker account.
-
-## 2. Start the Bridge
+Use Linux with Docker Compose and an existing AIOStreams installation. Prepare two reachable configured AIOMetadata manifest URLs: primary SH (TMDB-oriented) and secondary SH2 (TVDB-oriented). Back up/export AIOStreams settings before changing resource selection; keep the existing tracker account. URLs with private profile paths are credentials. Do not paste them into public messages.
 
 ```bash
-git clone --branch v0.5.0 https://github.com/olivergiangvu/homedocker-metadata-bridge.git
+git clone --branch v1.0.0 https://github.com/olivergiangvu/homedocker-metadata-bridge.git
 cd homedocker-metadata-bridge
 cp .env.example .env
 chmod 600 .env
 nano .env
-```
-
-Set SH_MANIFEST_URL and SH2_MANIFEST_URL to the complete URLs reachable from your Linux host. If AIOMetadata is published to host loopback, an internal origin such as http://127.0.0.1:3232 can be used **only** when it reaches the same service; preserve the exact path/profile. Do not guess tokens, strip query parameters or share the values. Leave optional features off initially.
-
-```bash
 sudo install -d -o 65534 -g 65534 -m 0755 ratings-data
-docker build -t homedocker-metadata-bridge:0.5.0 --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" .
+docker build -t homedocker-metadata-bridge:1.0.0 --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" .
 docker compose config -q
 docker compose up -d --no-build --pull never
-docker compose ps
 curl -fsS http://127.0.0.1:18123/health
-curl -fsS http://127.0.0.1:18123/manifest.json
 ```
 
-Health should be OK and the manifest version 0.5.0. A healthy process does not by itself prove upstream metadata works. The provided Linux host-network deployment listens only on 127.0.0.1:18123.
+Set SH_MANIFEST_URL and SH2_MANIFEST_URL to the complete URLs before building/starting. Use host-reachable endpoints; host-network Compose means localhost refers to the Linux host. Managed source URLs must be HTTP(S), end in /manifest.json, and have no query, fragment or authority credentials. Preserve the original path token. Keep private .env and overrides.json. Optional flags start disabled; rating database bootstrap occurs only when enabled and missing. For an existing ready database, use the [upgrade helper](USER-GUIDE.md#updates-and-rollback) instead; do not bootstrap again.
 
-To enable IMDb ratings, set EPISODE_RATINGS_ENABLED=1 and IMDB_REFRESH_ENABLED=1 in the private .env before starting (or recreate only this service afterward). The scheduler bootstraps a missing database inside the container; metadata remains available while it builds. Existing installations must retain ratings-data and must not use a fresh bootstrap for upgrades. See [upgrade and rollback](USER-GUIDE.md#updates-and-rollback).
+## 2. Addon routing
 
-## 3. Make the addon reachable
+Expose only the existing addon port via a trusted dedicated HTTPS origin reachable by AIOStreams, for example an existing dedicated hostname/port with location / proxying to http://127.0.0.1:18123. Use your own certificate, host and port. Preserve an existing functioning addon endpoint and ID. Do not expose port 18124 or forward /ui/ to it on the addon vhost. Run nginx -t before reload. A separate Docker network needs a verified route to the host.
 
-AIOStreams must reach the Bridge URL. A separate Docker container cannot normally access the host's 127.0.0.1 address. If nginx runs directly on the same Linux host, add this scoped location to your existing trusted HTTPS vhost:
+The aggregate manifest is at the addon origin followed by /manifest.json. The console's Endpoint settings accepts an origin or the full /manifest.json URL, not arbitrary path prefixes. If an existing addon uses a path prefix, retain it in AIOStreams and copy that URL manually; do not change a working endpoint just for the console.
 
-```nginx
-location /metadata-bridge/ {
-    proxy_pass http://127.0.0.1:18123/;
-    proxy_set_header Host $host;
-    proxy_connect_timeout 5s;
-    proxy_read_timeout 25s;
-}
+## 3. Private console
+
+From your trusted workstation:
+
+```bash
+ssh -N -L 18124:127.0.0.1:18124 USER@SERVER
 ```
 
-Back up nginx configuration, run sudo nginx -t, then reload nginx only if validation succeeds. Use your own hostname, and restrict access to the trusted network/users as appropriate. Do not expose the raw Bridge port. A containerized proxy needs a separately verified route to the host.
+Open http://127.0.0.1:18124/ui/. The management listener is not the addon API. Retrieve the generated administrator token only in your private SSH terminal:
 
-Confirm https://YOUR-HOST/metadata-bridge/manifest.json is reachable from AIOStreams before continuing.
+```bash
+docker exec homedocker-metadata-bridge cat /data/source-admin.token
+```
+
+Enter it in the console to change settings; do not paste into chat, logs or GitHub. Set Endpoint settings once to your verified existing addon URL if not provisioned by the deployment helper. Auto theme follows device appearance. An optional LAN proxy may forward GET requests to /ui/ only, enforce trusted LAN access, set Host to 127.0.0.1:18124, strip Authorization, reject POST and remain inaccessible externally. Homer integration is site-specific, not shipped as host configuration. Use the SSH tunnel for writes.
 
 ## 4. Connect AIOStreams
 
-In AIOStreams configuration, use **Installed → Addons → Add by URL** and enter the Bridge manifest. Edit the addon resources in Advanced Mode:
+In Installed → Addons → Add by URL, use the aggregate manifest. Select Metadata initially. Keep original primary Catalog and Watch State and other needed non-Metadata resources; preserve stream addons. Remove overlapping Metadata resources. Empty selection can mean all declared resources. If enabling catalog passthrough, review overlapping catalogs and search using the [catalog cutover](CATALOG_PASSTHROUGH_CUTOVER.md). Check known movie/episode IDs, playback/resume and tracker continuity. Do not remove SH Watch State.
 
-| Addon | Initial resources |
-| --- | --- |
-| Metadata Bridge | Metadata |
-| Primary AIOMetadata (SH) | Existing Catalog and Watch State; retain other needed non-Metadata resources |
-| Secondary AIOMetadata (SH2) | Existing needed non-Metadata resources |
-| Existing stream addons | Unchanged |
+## 5. Existing installations
 
-Make Bridge the metadata source without enabling duplicate metadata providers. An empty resource selection can mean all declared resources, not none. Save/Install and refresh. Check a known movie, episode, resume and existing tracker account before broad use.
-
-Next: [Optional catalogs, language and maintenance](USER-GUIDE.md).
+The exact release helper is for a previously verified image-based deployment with ready schema-1 ratings, existing .env/overrides and scheduler lock. It is not a migration tool for pre-image versions or ratings-disabled installations. See [updates and rollback](USER-GUIDE.md#updates-and-rollback).
