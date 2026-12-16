@@ -22,12 +22,25 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 opener = urllib.request.build_opener(NoRedirect)
 
 def fetch(url, headers=None):
+    from urllib.parse import urlsplit
+    u = urlsplit(url)
+    provider = {"api.trakt.tv": "Trakt", "api.themoviedb.org": "TMDB"}.get(u.hostname, "Local")
     start = time.monotonic()
-    with opener.open(urllib.request.Request(url, headers=headers or {}), timeout=12) as resp:
-        data = resp.read(8*1024*1024+1)
-        if len(data)>8*1024*1024:
-            raise ValueError("response exceeds 8 MiB")
-        return json.loads(data), round((time.monotonic()-start)*1000,1)
+    try:
+        with opener.open(urllib.request.Request(url, headers=headers or {}), timeout=12) as resp:
+            data = resp.read(8*1024*1024+1)
+            if len(data)>8*1024*1024:
+                raise ValueError("response exceeds 8 MiB")
+            payload = json.loads(data)
+            ms = round((time.monotonic()-start)*1000,1)
+            if provider != "Local":
+                print("API", provider, u.path, "HTTP", resp.status, "ms", ms, flush=True)
+            return payload, ms
+    except urllib.error.HTTPError as exc:
+        # Never print headers, credential values, query strings or raw error bodies.
+        print("API ERROR", provider, u.path, "HTTP", exc.code, flush=True)
+        raise
+
 
 def title(value):
     return " ".join(re.findall(r"[^\W_]+",unicodedata.normalize("NFKC",str(value or "")).casefold()))
@@ -91,8 +104,12 @@ def run():
         raise SystemExit("Expected v1.0.3 with ready 20-vote index")
     tk=getpass.getpass("Own Trakt Client ID: ").strip()
     mk=getpass.getpass("Own TMDB API Read Access Token (Bearer): ").strip()
+    if mk.lower().startswith("bearer "):
+        mk = mk[7:].strip()
     if not tk or not mk:
         raise SystemExit("Both read-only application credentials required")
+    if re.fullmatch(r"[0-9a-fA-F]{32}", mk):
+        raise SystemExit("TMDB: this looks like a v3 API key, not the API Read Access Token (Bearer). Copy the token from TMDB API settings.")
     th={"trakt-api-key":tk,"trakt-api-version":"2","Content-Type":"application/json","User-Agent":"HomeDocker-Identity-Research/0.2"}
     mh={"Authorization":"Bearer "+mk,"Accept":"application/json"}
     for label,sid,selected in SAMPLES:
@@ -202,7 +219,7 @@ def run():
         except urllib.error.HTTPError as exc:
             print(label,"HTTP",exc.code)
             if exc.code in (401,403,429):
-                break
+                raise SystemExit("INCOMPLETE: authentication, access or rate-limit failure. No ratings applied.")
         except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError) as exc:
             print(label,"probe failed",type(exc).__name__)
     print("RESEARCH ONLY. No ratings applied; provider agreement does not guarantee independent provenance.")
