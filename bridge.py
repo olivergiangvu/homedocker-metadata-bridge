@@ -35,7 +35,7 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 REFRESH_ENABLED = os.getenv("IMDB_REFRESH_ENABLED", "1").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_ENABLED = os.getenv("EPISODE_RATINGS_ENABLED", "0").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_PATH = os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")
@@ -1277,17 +1277,18 @@ def search(media_type, value):
     return canonical_search_entries(interleaved, media_type)
 
 
-def enrich_series_detail(meta, media_id):
-    """Rating enrichment is detail-only; never call from search/catalog assembly."""
-    if not EPISODE_RATINGS_ENABLED or not isinstance(meta, dict) or is_sh_anime_series(meta, media_id):
+def enrich_series_detail(meta, media_id, *, anime_route=False):
+    """Rating enrichment is detail-only, independent of anime metadata mixing."""
+    if not EPISODE_RATINGS_ENABLED or not isinstance(meta, dict):
         return
+    anime = anime_route or is_sh_anime_series(meta, media_id)
     imdb_id = ids_of(meta).get("imdb")
     if not imdb_id:
         return
     # A caller's explicit IMDb series id must agree with the verified meta.
     if re.fullmatch(r"tt[0-9]+", media_id) and media_id != imdb_id:
         return
-    stats = episode_ratings.enrich(meta, imdb_id, EPISODE_RATINGS_PATH, EPISODE_RATINGS_MIN_VOTES)
+    stats = episode_ratings.enrich(meta, imdb_id, EPISODE_RATINGS_PATH, EPISODE_RATINGS_MIN_VOTES, anime=anime)
     dashboard.observe_enrichment(ratings_added=stats["added"], ratings_native=stats["native"],
         ratings_rejected=sum(v for k,v in stats.items() if k not in ("added","native","index_unavailable")),
         index_unavailable=stats["index_unavailable"])
@@ -1452,6 +1453,10 @@ class Handler(BaseHTTPRequestHandler):
                 path = "meta/{}/{}.json".format(
                     urllib.parse.quote(media_type, safe=""), urllib.parse.quote(media_id, safe=":-_."))
                 payload = request_json("sh", path)
+                if media_type == "anime" and isinstance(payload, dict):
+                    # Never mutate the cached raw SH response or mix TVDB episodes.
+                    payload = copy.deepcopy(payload)
+                    enrich_series_detail(payload.get("meta"), media_id, anime_route=True)
                 if media_type == "movie" and payload:
                     payload = enrich_movie_logo(payload, media_id)
                 if media_type == "collection" and payload and CATALOG_PASSTHROUGH_ENABLED:
