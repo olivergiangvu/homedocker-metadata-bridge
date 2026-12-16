@@ -14,6 +14,8 @@ cat > /etc/systemd/system/homedocker-imdb-index.service <<EOF
 Description=HomeDocker IMDb Episode Rating Index Refresh
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=12h
+StartLimitBurst=3
 
 [Service]
 Type=oneshot
@@ -27,6 +29,8 @@ PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=$ROOT/ratings-data
 TimeoutStartSec=3h
+Restart=on-failure
+RestartSec=30min
 EOF
 cat > /etc/systemd/system/homedocker-imdb-index.timer <<'EOF'
 [Unit]
@@ -35,11 +39,13 @@ Description=Weekly HomeDocker IMDb index refresh
 [Timer]
 OnCalendar=Mon *-*-* 04:20:00 Asia/Bangkok
 RandomizedDelaySec=15m
-Persistent=false
+Persistent=true
 
 [Install]
 WantedBy=timers.target
 EOF
+systemd-analyze verify /etc/systemd/system/homedocker-imdb-index.service /etc/systemd/system/homedocker-imdb-index.timer
 systemctl daemon-reload
 systemctl enable --now homedocker-imdb-index.timer
 systemctl list-timers --all homedocker-imdb-index.timer --no-pager
+systemctl show homedocker-imdb-index.service -p Restart -p RestartUSec -p StartLimitIntervalUSec -p StartLimitBurst -p TimeoutStartUSec
