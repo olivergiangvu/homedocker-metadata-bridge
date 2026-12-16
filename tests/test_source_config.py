@@ -81,6 +81,10 @@ class SourceTests(unittest.TestCase):
         v=self.change("manifest",url="https://example.invalid:18453")
         self.assertEqual(v["addon_manifest"],"https://example.invalid:18453/manifest.json")
         self.assertFalse(v["pending_restart"])
+        self.assertFalse(self.s.pending_path.exists())
+        self.change("edit",id="tvdb",name="Renamed")
+        self.change("discard")
+        self.assertEqual(self.s.view()["addon_manifest"],"https://example.invalid:18453/manifest.json")
 
     def test_unknown_origin_and_bad_urls_rejected_before_network(self):
         for url in ("https://unapproved.invalid/manifest.json","file:///manifest.json",
@@ -101,7 +105,7 @@ class SourceTests(unittest.TestCase):
 
     def test_stale_revision_duplicate_and_failed_probe_do_not_write(self):
         stale=self.s.view()["revision"]
-        self.change("manifest",url="https://example.invalid")
+        self.change("edit",id="tvdb",name="Renamed")
         with self.assertRaises(sc.ConfigError):
             self.s.change({"action":"delete","id":"tvdb","revision":stale})
         before=self.s.pending_path.read_bytes()
