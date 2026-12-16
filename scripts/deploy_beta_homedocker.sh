@@ -120,15 +120,17 @@ trap on_error ERR
 SWAPPED=1
 mv -f bridge.py.beta-new bridge.py
 mv -f "$CF.beta-new" "$CF"
-# Update only the feature flag, atomically, preserving owner and permissions.
+# Update the two owner-approved feature flags, preserving all other private config.
 python3 -B - <<'PY'
 import os, re, tempfile
 from pathlib import Path
 p = Path(".env")
 s = p.read_text()
 st = p.stat()
-pattern = r"(?m)^[ \t]*(?:export[ \t]+)?EPISODE_RATINGS_ENABLED[ \t]*=.*$"
-new = re.sub(pattern, "EPISODE_RATINGS_ENABLED=1", s) if re.search(pattern, s) else s.rstrip("\n") + "\nEPISODE_RATINGS_ENABLED=1\n"
+new = s
+for key in ("EPISODE_RATINGS_ENABLED", "IMDB_REFRESH_ENABLED"):
+    pattern = r"(?m)^[ \t]*(?:export[ \t]+)?" + key + r"[ \t]*=.*$"
+    new = re.sub(pattern, key + "=1", new) if re.search(pattern, new) else new.rstrip("\n") + "\n" + key + "=1\n"
 if new != s:
     fd, name = tempfile.mkstemp(prefix=".env-rating-", dir=".")
     try:
@@ -148,7 +150,9 @@ health 0.5.0-rc.3
 curl -fsS http://127.0.0.1:18123/ratings/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s["status"]=="ready"'
 [[ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$CONTAINER")" == "$REF" ]] || { echo "Image revision mismatch"; false; }
-curl -fsS http://127.0.0.1:18123/ratings/refresh/status; echo
+docker exec "$CONTAINER" sh -c 'test -w /data && test -r /data/imdb-ratings.sqlite'
+curl -fsS http://127.0.0.1:18123/ratings/refresh/status |
+  python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s.get("phase") != "state_unavailable"'
 curl -fsS http://127.0.0.1:18123/cache/status | python3 -B -c 'import json,sys; print(json.dumps(json.load(sys.stdin)))'
 printf '%s\n' "$REF" > "$ROOT/ratings-data/deployed-ref"
 SWAPPED=0
