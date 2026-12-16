@@ -64,3 +64,40 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(pr.rating_plan(m,SID,[],[],d)[1],{})
         m["videos"][0]["ids"]={"tmdb":456}
         self.assertEqual(pr.rating_plan(m,SID,[],[],d)[1][SID+":3:1"]["ratingSource"],"tmdb")
+
+    def test_busy_is_retryable(self):
+        m,r,t,d=fixture()
+        outcome={}
+        before=copy.deepcopy(m)
+        with patch.object(pr.GATE,"acquire",return_value=False):
+            self.assertFalse(pr.enrich(m,SID,"fixture",20,trakt_key="fixture",outcome=outcome))
+        self.assertEqual(outcome,{"retry":True,"reason":"busy"})
+        self.assertEqual(before,m)
+
+    def test_completed_no_match_is_not_retryable(self):
+        m,r,t,d=fixture()
+        outcome={}
+        f=Future()
+        f.set_result(({},False))
+        with patch.object(pr,"generation",return_value=(1,2,3,4)), patch.object(pr.POOL,"submit",return_value=f):
+            self.assertFalse(pr.enrich(m,SID,"fixture",20,trakt_key="fixture",outcome=outcome))
+        self.assertEqual(outcome,{"retry":False,"reason":"complete"})
+
+    def test_failed_provider_is_retryable(self):
+        m,r,t,d=fixture()
+        outcome={}
+        f=Future()
+        f.set_result(({},True))
+        with patch.object(pr,"generation",return_value=(1,2,3,4)), patch.object(pr.POOL,"submit",return_value=f):
+            self.assertFalse(pr.enrich(m,SID,"fixture",20,trakt_key="fixture",outcome=outcome))
+        self.assertEqual(outcome,{"retry":True,"reason":"provider_degraded"})
+
+    def test_degraded_partial_result_preserves_primary(self):
+        m,r,t,d=fixture()
+        outcome={}
+        f=Future()
+        f.set_result(({SID+":3:1":{"rating":8.4,"ratingSource":"imdb"}},True))
+        with patch.object(pr,"generation",return_value=(1,2,3,4)), patch.object(pr.POOL,"submit",return_value=f):
+            self.assertEqual(pr.enrich(m,SID,"fixture",20,trakt_key="fixture",outcome=outcome),{"imdb":1})
+        self.assertTrue(outcome["retry"])
+        self.assertEqual(m["videos"][0]["rating"],8.4)
