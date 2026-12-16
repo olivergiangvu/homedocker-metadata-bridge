@@ -30,6 +30,8 @@ Flags are in private .env and applied through controlled service recreation; avo
 
 ## IMDb episode ratings
 
+The default minimum is 20 IMDb votes. Generic episode titles are matched only when the series ID, unique episode slot, release year and numbering evidence agree. Existing valid native ratings remain untouched; unresolved identities are not guessed.
+
 Monday 04:20 UTC+07, three attempts per cycle, 30-minute retry, persisted catch-up. Old validated snapshot remains readable until atomic replacement. /ratings/status and /ratings/refresh/status are read-only. Manual refresh for intentional maintenance only: docker exec homedocker-metadata-bridge python3 -B /app/refresh_scheduler.py --run-now. Never run it during deployment or merely to promote a release. IMDb datasets are subject to non-commercial terms.
 
 ## Updates and rollback
@@ -40,9 +42,9 @@ For an existing verified image-based installation with ready schema-1 database a
 (
 set -euo pipefail
 REPO=https://github.com/olivergiangvu/homedocker-metadata-bridge.git
-REF="$(git ls-remote "$REPO" 'refs/tags/v1.0.0^{}' | awk 'NR==1{print $1}')"
+REF="$(git ls-remote "$REPO" 'refs/tags/v1.0.2^{}' | awk 'NR==1{print $1}')"
 if [ -z "$REF" ]; then
-  REF="$(git ls-remote "$REPO" refs/tags/v1.0.0 | awk 'NR==1{print $1}')"
+  REF="$(git ls-remote "$REPO" refs/tags/v1.0.2 | awk 'NR==1{print $1}')"
 fi
 [[ "$REF" =~ ^[0-9a-f]{40}$ ]]
 curl -fsSL "https://raw.githubusercontent.com/olivergiangvu/homedocker-metadata-bridge/$REF/scripts/deploy_stable_homedocker.sh" | sudo bash -s -- "$REF"
@@ -51,7 +53,7 @@ curl -fsSL "https://raw.githubusercontent.com/olivergiangvu/homedocker-metadata-
 
 An optional second helper argument is the existing reachable manifest URL, verified and seeded only if absent. The helper checks source/image provenance, locks the scheduler, verifies frozen runtime hashes, builds/reuses the pinned image and recreates only this service. It checks health, UI isolation, source status, rating readiness and unchanged DB inode/size/mtime and .env/overrides hashes. Activation errors restore the previous verified image and bridge/Compose files; retain that image. It is not a full backup/restore of arbitrary private configuration migrations. Do not deploy concurrently with source edits or pending Apply. It does not rebuild IMDb. The base image and Alpine packages are not digest-pinned; source pinning is not byte-reproducible packaging.
 
-Emergency previous-generation rollback remains available using the immutable v0.5.0 tag helper at commit 1c3bef25a3e7dc51e49413d1c7a4e08fa694b181. That version ignores v1 source files and uses the initial .env SH/SH2; the Web UI disappears and Homer will be offline. Preserve v1 private files for later reactivation. Review any schema/config incompatibility before rollback. Never use docker compose down -v or blindly prune rollback images. Fresh installations and ratings-disabled/pre-image migrations require their own reviewed procedure.
+Previous stable rollback: resolve the immutable v1.0.0 tag and run its own scripts/deploy_stable_homedocker.sh with that SHA. Emergency previous-generation rollback remains available using the immutable v0.5.0 tag helper at commit 1c3bef25a3e7dc51e49413d1c7a4e08fa694b181. That version ignores v1 source files and uses the initial .env SH/SH2; the Web UI disappears and Homer will be offline. Preserve v1 private files for later reactivation. Review any schema/config incompatibility before rollback. Never use docker compose down -v or blindly prune rollback images. Fresh installations and ratings-disabled/pre-image migrations require their own reviewed procedure.
 
 ## Verification
 
