@@ -292,3 +292,69 @@ class RatingTests(unittest.TestCase):
         with sqlite3.connect(target) as db:
             self.assertEqual(db.execute("SELECT rating FROM episodes WHERE episode_id=?", (EP,)).fetchone(), (9.2,))
             self.assertEqual(db.execute("SELECT rating,title FROM episodes WHERE episode_id='tt1234571'").fetchone(), (8.8,"Fourth"))
+
+    def native_fixture(self, target, modify=None):
+        import csv
+        import gzip
+        import io
+        import os
+        binary = os.getenv("IMDB_NATIVE_TEST_BINARY")
+        if not binary:
+            self.skipTest("compiled native test binary not provided")
+        def opener(name):
+            rows = list(source(name))
+            if modify:
+                rows = modify(name, rows)
+            fields = list(rows[0])
+            out = io.StringIO(newline="")
+            writer = csv.DictWriter(out, fieldnames=fields, delimiter="\t",
+                                    quoting=csv.QUOTE_NONE, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+            return io.BytesIO(gzip.compress(out.getvalue().encode("utf-8")))
+        return builder.build_native_db(target, opener=opener, binary=binary,
+                                       min_rows=1, canaries=((PARENT, EP),))
+
+    def test_native_full_row_parity_with_python(self):
+        target = self.path.with_name("native.sqlite")
+        self.assertEqual(self.native_fixture(target), (5,3,3))
+        with sqlite3.connect(self.path) as old, sqlite3.connect(target) as new:
+            self.assertEqual(old.execute("SELECT * FROM episodes ORDER BY episode_id").fetchall(),
+                             new.execute("SELECT * FROM episodes ORDER BY episode_id").fetchall())
+            self.assertEqual(new.execute("PRAGMA quick_check").fetchone(), ("ok",))
+            self.assertEqual(new.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall(),
+                             [("episodes",),("index_info",)])
+
+    def test_native_reversed_order_unicode_and_new_ratings(self):
+        def modify(name, rows):
+            if name == "title.ratings":
+                rows.append({"tconst":"tt1234571","averageRating":"8.8","numVotes":"100"})
+            if name == "title.basics":
+                rows.append({"tconst":"tt1234571","titleType":"tvEpisode","primaryTitle":"第四集 – Épisode",
+                             "originalTitle":"\u7b2c\u56db\u96c6","startYear":"2008"})
+            if name == "title.episode":
+                rows.reverse()
+            return rows
+        target = self.path.with_name("native-reversed.sqlite")
+        expected = self.path.with_name("python-reversed.sqlite")
+        self.native_fixture(target, modify)
+        builder.build_db(expected, source=lambda n:iter(modify(n,list(source(n)))),
+                         min_rows=1, canaries=((PARENT,EP),))
+        with sqlite3.connect(expected) as old, sqlite3.connect(target) as new:
+            sql = "SELECT * FROM episodes ORDER BY episode_id"
+            self.assertEqual(old.execute(sql).fetchall(), new.execute(sql).fetchall())
+
+    def test_native_corrupt_gzip_fails(self):
+        import gzip
+        import io
+        import os
+        import subprocess
+        binary = os.getenv("IMDB_NATIVE_TEST_BINARY")
+        if not binary:
+            self.skipTest("compiled native test binary not provided")
+        target = self.path.with_name("native-corrupt.sqlite")
+        with sqlite3.connect(target) as db:
+            db.executescript(builder.SCHEMA + builder.RAW_RATINGS_SCHEMA.replace("TEMP TABLE","TABLE"))
+        raw = gzip.compress(b"tconst\taverageRating\tnumVotes\ntt0959621\t9.1\t88702\n")
+        with self.assertRaises((RuntimeError, subprocess.CalledProcessError, BrokenPipeError)):
+            builder.native_phase(target, "ratings", io.BytesIO(raw[:-6]), binary)
