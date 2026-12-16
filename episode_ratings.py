@@ -84,7 +84,7 @@ def status(path):
 
 
 def enrich(meta, series_id, path, min_votes=20, today=None):
-    """Return counters. Apply only rating after a complete successful lookup."""
+    """Return counters. Attribute only ratings added by this IMDb lookup."""
     stats = Counter()
     if not isinstance(meta, dict) or not isinstance(series_id, str) or not IMDB_ID.fullmatch(series_id):
         return stats
@@ -168,6 +168,7 @@ def enrich(meta, series_id, path, min_votes=20, today=None):
             changes.append((v, float(row["rating"])))
         for v, rating in changes:
             v["rating"] = rating
+            v["ratingSource"] = "imdb"
         stats["added"] = len(changes)
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, OverflowError):
         stats["index_unavailable"] += 1
