@@ -1,6 +1,6 @@
 services:
   metadata-bridge:
-    image: homedocker-metadata-bridge:1.1.0-beta.2a
+    image: homedocker-metadata-bridge:1.1.0-beta.4
     container_name: homedocker-metadata-bridge
     network_mode: host
     user: "65534:65534"
@@ -35,7 +35,10 @@ services:
       CATALOG_ENRICH_WORKERS: "${CATALOG_ENRICH_WORKERS:-4}"
       OVERRIDES_FILE: "/app/overrides.json"
       FINAL_CACHE_ENABLED: "${FINAL_CACHE_ENABLED:-1}"
-      IDENTITY_SHADOW_ENABLED: "${IDENTITY_SHADOW_ENABLED:-0}"
+      IDENTITY_SHADOW_ENABLED: "0"
+      PROVIDER_RATINGS_ENABLED: "${PROVIDER_RATINGS_ENABLED:-0}"
+      TRAKT_CLIENT_ID: "${TRAKT_CLIENT_ID:-}"
+      TMDB_API_KEY: "${TMDB_API_KEY:-}"
       EPISODE_RATINGS_ENABLED: "${EPISODE_RATINGS_ENABLED:-0}"
       IMDB_REFRESH_ENABLED: "${IMDB_REFRESH_ENABLED:-1}"
       SQLITE_TMPDIR: "/data"
