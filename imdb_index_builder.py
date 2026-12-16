@@ -19,6 +19,8 @@ from episode_ratings import SCHEMA_VERSION, valid_rating, IMDB_ID
 BASE = "https://datasets.imdbws.com/"
 BATCH = 10000
 MIN_FREE = 5 * 1024**3
+COMPACT_MIN_FREE = 1024**3
+LAYOUT = "rated-plus-ambiguity-v1"
 SCHEMA = """
 CREATE TABLE episodes (
  episode_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL,
@@ -26,8 +28,8 @@ CREATE TABLE episodes (
  title TEXT, original_title TEXT, year INTEGER, rating REAL, votes INTEGER
 ) WITHOUT ROWID;
 CREATE TABLE index_info (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE raw_ratings (id TEXT PRIMARY KEY, rating REAL NOT NULL, votes INTEGER NOT NULL) WITHOUT ROWID;
 """
+RAW_RATINGS_SCHEMA = "CREATE TABLE raw_ratings (id TEXT PRIMARY KEY, rating REAL NOT NULL, votes INTEGER NOT NULL) WITHOUT ROWID;"
 CANARIES = (("tt0903747", "tt0959621"), ("tt0944947", "tt1480055"))
 
 
@@ -96,7 +98,7 @@ def build_db(path, source=tsv, min_rows=100000, canaries=CANARIES):
         db.execute("PRAGMA temp_store=FILE")
         db.execute("PRAGMA cache_size=-16384")
         db.execute("PRAGMA page_size=4096")
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + RAW_RATINGS_SCHEMA)
         for batch in batches(rating_rows(source("title.ratings"))):
             db.executemany("INSERT INTO raw_ratings VALUES (?,?,?)", batch)
         db.commit()
@@ -117,11 +119,20 @@ def build_db(path, source=tsv, min_rows=100000, canaries=CANARIES):
                    "WHERE episode_id IN (SELECT id FROM raw_ratings)")
         db.execute("DROP TABLE raw_ratings")
         db.commit()
+        # Retain all rated slots, including unrated siblings that veto ambiguity.
+        db.execute("CREATE INDEX episodes_parent_pair ON episodes(parent_id,season,episode)")
+        db.execute("CREATE TEMP TABLE rated_pairs AS SELECT DISTINCT parent_id,season,episode FROM episodes WHERE rating IS NOT NULL")
+        db.execute("CREATE UNIQUE INDEX temp.rated_pairs_key ON rated_pairs(parent_id,season,episode)")
+        db.execute("DELETE FROM episodes AS e WHERE rating IS NULL AND NOT EXISTS ("
+                   "SELECT 1 FROM rated_pairs p WHERE p.parent_id=e.parent_id AND p.season=e.season AND p.episode=e.episode)")
+        db.execute("DROP TABLE rated_pairs")
+        db.commit()
+        stored = db.execute("SELECT count(*) FROM episodes").fetchone()[0]
+        print(f"compact stored rows={stored:,}; removed unrated-only mappings={total-stored:,}", flush=True)
         for batch in batches(basics_rows(source("title.basics"))):
             db.executemany("UPDATE episodes SET title=?, original_title=?, year=? "
                            "WHERE episode_id=? AND rating IS NOT NULL", batch)
         db.commit()
-        db.execute("CREATE INDEX episodes_parent_pair ON episodes(parent_id,season,episode)")
         rated = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL").fetchone()[0]
         verified = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL AND title IS NOT NULL AND year IS NOT NULL").fetchone()[0]
         print(f"rated={rated:,} rated_with_title_year={verified:,}", flush=True)
@@ -133,7 +144,7 @@ def build_db(path, source=tsv, min_rows=100000, canaries=CANARIES):
                 raise ValueError("IMDb canary validation failed")
         db.executemany("INSERT INTO index_info VALUES (?,?)", [
             ("built_at", dt.datetime.now(dt.timezone.utc).isoformat()),
-            ("episode_rows", str(total)), ("rated_rows", str(rated)),
+            ("episode_rows", str(stored)), ("mapping_rows", str(total)), ("layout", LAYOUT), ("rated_rows", str(rated)),
             ("verified_rows", str(verified)), ("source", "IMDb official non-commercial datasets")])
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         db.commit()
@@ -151,12 +162,58 @@ def existing_counts(path):
     try:
         with closing(connect(path)) as db:
             info = dict(db.execute("SELECT key,value FROM index_info"))
-            return tuple(int(info[key]) for key in ("episode_rows", "rated_rows", "verified_rows"))
+            return (int(info.get("mapping_rows", info["episode_rows"])), int(info["rated_rows"]), int(info["verified_rows"]))
     except (sqlite3.Error, OSError, KeyError, ValueError):
         return None
 
 
-def refresh(target):
+def compact_db(source_path, target_path):
+    """Copy only useful rows from the existing immutable snapshot, no downloads."""
+    from episode_ratings import connect
+    with closing(connect(source_path)) as old:
+        info = dict(old.execute("SELECT key,value FROM index_info"))
+        mapping_rows = int(info.get("mapping_rows", info["episode_rows"]))
+        expected_rated = int(info["rated_rows"])
+        expected_verified = int(info["verified_rows"])
+    with closing(sqlite3.connect(target_path, uri=True)) as db:
+        db.execute("PRAGMA journal_mode=OFF")
+        db.execute("PRAGMA synchronous=OFF")
+        db.execute("PRAGMA temp_store=FILE")
+        db.execute("PRAGMA cache_size=-16384")
+        db.executescript(SCHEMA)
+        db.execute("ATTACH DATABASE ? AS old", (Path(source_path).resolve().as_uri()+"?mode=ro&immutable=1",))
+        db.execute("INSERT INTO episodes SELECT * FROM old.episodes WHERE rating IS NOT NULL")
+        db.execute("CREATE TEMP TABLE rated_pairs AS SELECT DISTINCT parent_id,season,episode FROM episodes")
+        db.execute("INSERT INTO episodes SELECT e.* FROM rated_pairs p JOIN old.episodes e "
+                   "ON e.parent_id=p.parent_id AND e.season=p.season AND e.episode=p.episode WHERE e.rating IS NULL")
+        expected = db.execute("SELECT count(*) FROM rated_pairs p JOIN old.episodes e "
+                              "ON e.parent_id=p.parent_id AND e.season=p.season AND e.episode=p.episode").fetchone()[0]
+        stored = db.execute("SELECT count(*) FROM episodes").fetchone()[0]
+        rated = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL").fetchone()[0]
+        verified = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL AND title IS NOT NULL AND year IS NOT NULL").fetchone()[0]
+        if stored != expected or rated != expected_rated or verified != expected_verified:
+            raise ValueError("compact snapshot coverage mismatch")
+        mismatch = db.execute("SELECT 1 FROM episodes e LEFT JOIN old.episodes o ON o.episode_id=e.episode_id "
+                              "WHERE o.episode_id IS NULL OR NOT (e.parent_id IS o.parent_id AND e.season IS o.season "
+                              "AND e.episode IS o.episode AND e.title IS o.title AND e.original_title IS o.original_title "
+                              "AND e.year IS o.year AND e.rating IS o.rating AND e.votes IS o.votes) LIMIT 1").fetchone()
+        if mismatch:
+            raise ValueError("compact snapshot row mismatch")
+        db.execute("DROP TABLE rated_pairs")
+        db.execute("CREATE INDEX episodes_parent_pair ON episodes(parent_id,season,episode)")
+        info.update(episode_rows=str(stored), mapping_rows=str(mapping_rows), layout=LAYOUT,
+                    compacted_at=dt.datetime.now(dt.timezone.utc).isoformat())
+        db.executemany("INSERT INTO index_info VALUES (?,?)", info.items())
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        db.commit()
+        db.execute("DETACH DATABASE old")
+        if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise ValueError("compact SQLite integrity check failed")
+    print(f"compact mappings={mapping_rows:,} stored={stored:,} rated={rated:,} bytes={target_path.stat().st_size:,}", flush=True)
+    return mapping_rows, rated, verified
+
+
+def refresh(target, compact_only=False):
     target = Path(target).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     with open(target.parent / ".refresh.lock", "a") as lock:
@@ -165,15 +222,29 @@ def refresh(target):
         except BlockingIOError:
             print("another IMDb refresh is running; skip", flush=True)
             return
-        if shutil.disk_usage(target.parent).free < MIN_FREE:
-            raise RuntimeError("require at least 5 GiB free for temporary index")
+        if compact_only:
+            if not target.is_file():
+                raise ValueError("no existing index to compact")
+            from episode_ratings import connect
+            with closing(connect(target)) as db:
+                info = dict(db.execute("SELECT key,value FROM index_info"))
+            if info.get("layout") == LAYOUT:
+                print("existing IMDb snapshot already compact; no writes", flush=True)
+                return
+        required = COMPACT_MIN_FREE if compact_only else MIN_FREE
+        if shutil.disk_usage(target.parent).free < required:
+            raise RuntimeError(f"require at least {required // 1024**3} GiB free for temporary index")
+        # Only clean our abandoned unpublished files, under the exclusive lock.
+        for orphan in target.parent.glob(".imdb-build-*.sqlite"):
+            if orphan.is_file() and not orphan.is_symlink():
+                orphan.unlink()
         previous = existing_counts(target)
         # Same filesystem so os.replace is atomic; old readers retain their inode.
         fd, name = tempfile.mkstemp(prefix=".imdb-build-", suffix=".sqlite", dir=target.parent)
         os.close(fd)
         temp = Path(name)
         try:
-            counts = build_db(temp)
+            counts = compact_db(target, temp) if compact_only else build_db(temp)
             if previous and any(new < old * 0.8 for new, old in zip(counts, previous)):
                 raise ValueError("snapshot coverage dropped by more than 20%; preserve previous index")
             temp.chmod(0o644)
@@ -193,5 +264,6 @@ def refresh(target):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--compact-existing", action="store_true", help="compact current snapshot without downloads; preserve source age")
     args = parser.parse_args()
-    refresh(args.output)
+    refresh(args.output, compact_only=args.compact_existing)
