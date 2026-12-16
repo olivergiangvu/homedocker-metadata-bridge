@@ -8,7 +8,8 @@ FROM python:3.12-alpine
 RUN apk add --no-cache libstdc++ sqlite-libs zlib
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-COPY bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py /app/
+COPY bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py /app/
+COPY web/ /app/web/
 COPY --from=native-build /build/imdb-native /app/imdb-native
 USER 65534:65534
 CMD ["python", "-B", "/app/bridge.py"]
