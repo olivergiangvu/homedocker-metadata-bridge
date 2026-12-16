@@ -25,8 +25,10 @@ Original SH/SH2 origins are approved by default. To approve additional trusted o
 | CHINESE_CATALOG_TITLE_YEAR_ENABLED=1 | Verified year hint; requires English metadata |
 | EPISODE_RATINGS_ENABLED=1 | Local verified IMDb episode ratings |
 | IMDB_REFRESH_ENABLED=1 | In-image weekly maintenance |
+| PROVIDER_RATINGS_ENABLED=1 | On-demand Trakt identity lookup and episode-rating fallback; requires local ratings enabled and private credentials |
+| TRAKT_CLIENT_ID / TMDB_API_KEY | Own application credentials; TMDB optional |
 
-Flags are in private .env and applied through controlled service recreation; avoid interrupting refresh. Once active source configuration is persisted, source changes use the console, not editing the initial .env URLs. Preserve original Watch State and resource selection. See [catalog cutover](CATALOG_PASSTHROUGH_CUTOVER.md) and [language/year options](CHINESE_SERIES_YEAR_HINT.md).
+At first startup flags are imported from private .env. Afterward Web UI Configuration is authoritative. Save validates replacements and ranges; Apply restarts the existing container when the scheduler is idle. Use the existing administrator token via SSH tunnel; LAN remains read-only. Blank credential fields preserve stored values; explicit Clear removes them. The generated runtime.env is private, synchronized automatically and not editable. Both files must be retained with the data volume. Host .env remains bootstrap-only. Once active source configuration is persisted, source changes use the console, not editing the initial .env URLs. Preserve original Watch State and resource selection. See [catalog cutover](CATALOG_PASSTHROUGH_CUTOVER.md) and [language/year options](CHINESE_SERIES_YEAR_HINT.md).
 
 ## IMDb episode ratings
 
@@ -35,6 +37,10 @@ The default minimum is 20 IMDb votes. Generic episode titles are matched only wh
 Monday 04:20 UTC+07, three attempts per cycle, 30-minute retry, persisted catch-up. Old validated snapshot remains readable until atomic replacement. /ratings/status and /ratings/refresh/status are read-only. Manual refresh for intentional maintenance only: docker exec homedocker-metadata-bridge python3 -B /app/refresh_scheduler.py --run-now. Never run it during deployment or merely to promote a release. IMDb datasets are subject to non-commercial terms.
 
 ## Updates and rollback
+
+For the accepted beta.5 revision 8a3109e41992613f693d874d2539ef994de4f0f4, use the pinned `scripts/deploy_v110_managed_homedocker.sh` from the approved exact v1.1.0 commit after successful CI. It verifies the active managed JSON and generated ENV in the data volume (mode 0600), preserves them byte-for-byte and restores beta.5 on failure. Host .env is bootstrap-only; do not copy credentials back into it. Do not use the legacy helper below to upgrade beta.5. Older installations need their qualified migration path. Keep the current image, database and configuration; no forced IMDb rebuild. During the brief cutover, avoid active playback and source edits.
+
+### Historical v1.0.x procedure
 
 For an existing verified image-based installation with ready schema-1 database and unchanged private Compose layout, resolve the exact immutable release commit. The same v1.0 helper activates stable or restores it from a later compatible candidate. Run in Bash on the host:
 
