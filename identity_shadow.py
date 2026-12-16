@@ -175,8 +175,10 @@ def propose(meta, sid, rows, *, today, min_votes=20):
     return proposals, stats
 
 
-def audit():
-    """Existing-container stdin probe. Local GET and immutable SQLite only."""
+def audit(reference=None):
+    """Existing-container stdin probe. Optional exact paired A/B on identical inputs."""
+    import statistics
+    import resource
     import urllib.request
     import bridge
     base = "http://127.0.0.1:18123"
@@ -202,6 +204,7 @@ def audit():
     total = Counter()
     checked = 0
     one_piece = False
+    ab_checked = 0
     today = dt.datetime.now(dt.timezone.utc).date()
     for label,sid in samples:
         try:
@@ -219,6 +222,21 @@ def audit():
             t = time.monotonic()
             proposals, stats = propose(meta,sid,rows,today=today)
             match_ms = (time.monotonic()-t)*1000
+            if reference is not None:
+                old_ms, new_ms = [], []
+                # Alternate order to reduce warm-cache/order effects.
+                for i in range(4):
+                    for fn, times in (((reference, old_ms), (propose, new_ms)) if i%2==0
+                                      else ((propose, new_ms), (reference, old_ms))):
+                        t = time.monotonic()
+                        result = fn(meta,sid,rows,today=today)
+                        times.append((time.monotonic()-t)*1000)
+                        if result != (proposals,stats):
+                            raise SystemExit("FAIL: candidate or counter parity: "+label)
+                om,nm = statistics.median(old_ms),statistics.median(new_ms)
+                print("AB",label,"parity PASS","old_median_ms",round(om,2),
+                      "new_median_ms",round(nm,2),"speedup",round(om/nm,2) if nm else None)
+                ab_checked += 1
             assert before == json.dumps(meta,sort_keys=True,ensure_ascii=False), "metadata mutation"
             assert len({p["video_id"] for p in proposals}) == len(proposals)
             assert len({p["episode_id"] for p in proposals}) == len(proposals)
@@ -239,6 +257,11 @@ def audit():
     print("TOTAL",json.dumps(dict(total),sort_keys=True),"series_checked",checked)
     if not one_piece or checked < 8:
         raise SystemExit("INCONCLUSIVE: insufficient live sample")
+    if reference is not None:
+        print("AB_SUMMARY", "series", ab_checked, "of", len(samples),
+              "peak_process_rss_kib", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if ab_checked != len(samples):
+            raise SystemExit("INCONCLUSIVE: incomplete A/B sample")
     print("SHADOW ONLY: no new rating applied; candidates require independent qualification.")
 
 if __name__ == "__main__":
