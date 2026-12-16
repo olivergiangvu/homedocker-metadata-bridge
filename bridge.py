@@ -26,6 +26,14 @@ import episode_ratings
 import refresh_scheduler
 import dashboard
 import source_config
+import runtime_config
+
+# Only the production entry point initializes private persistent configuration.
+# Imports in tests/read-only diagnostic tools do not write application state.
+RUNTIME_STORE = None
+if __name__ == "__main__":
+    RUNTIME_STORE = runtime_config.Store(Path(os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")).parent, os.environ)
+    os.environ.update(RUNTIME_STORE.active)
 
 LOG = logging.getLogger("metadata-bridge")
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -35,7 +43,7 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
-VERSION = "1.1.0-beta.4"
+VERSION = "1.1.0-beta.5"
 PROVIDER_RATINGS_ENABLED = os.getenv("PROVIDER_RATINGS_ENABLED", "0") == "1"
 TRAKT_CLIENT_ID = os.getenv("TRAKT_CLIENT_ID", "").strip()
 TMDB_API_KEY = os.getenv("TMDB_API_KEY", "").strip()
