@@ -1,6 +1,8 @@
 services:
   metadata-bridge:
-    image: python:3.12-alpine
+    image: homedocker-metadata-bridge:0.5.0-rc.3
+    build:
+      context: .
     container_name: homedocker-metadata-bridge
     network_mode: host
     user: "65534:65534"
@@ -36,12 +38,13 @@ services:
       OVERRIDES_FILE: "/app/overrides.json"
       FINAL_CACHE_ENABLED: "${FINAL_CACHE_ENABLED:-1}"
       EPISODE_RATINGS_ENABLED: "${EPISODE_RATINGS_ENABLED:-0}"
+      IMDB_REFRESH_ENABLED: "${IMDB_REFRESH_ENABLED:-1}"
+      SQLITE_TMPDIR: "/data"
+      TMPDIR: "/data"
       EPISODE_RATINGS_PATH: "/data/imdb-ratings.sqlite"
       EPISODE_RATINGS_MIN_VOTES: "${EPISODE_RATINGS_MIN_VOTES:-20}"
     volumes:
-      - ./bridge.py:/app/bridge.py:ro
-      - ./episode_ratings.py:/app/episode_ratings.py:ro
-      - ./ratings-data:/data:ro
+      - ./ratings-data:/data:rw
       - ./overrides.json:/app/overrides.json:ro
     working_dir: /app
     command: ["python", "-B", "/app/bridge.py"]
