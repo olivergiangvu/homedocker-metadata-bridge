@@ -266,6 +266,73 @@ class BridgeTest(unittest.TestCase):
             with patch.object(b, "FINAL_CACHE_ENABLED", False):
                 self.assertEqual(first, self.get("/meta/series/"+SERIES_ID+".json"))
 
+    def test_cache_reclaims_expired_before_evicting_live(self):
+        b = self.bridge
+        cache = b.Cache(max_bytes=100, max_items=2)
+        with patch.object(b.time, "monotonic", return_value=100):
+            cache.put("short", {"x": 1}, 1)
+            cache.put("long", {"x": 2}, 100)
+            cache.get("short")  # expired entry will be MRU, not LRU
+        with patch.object(b.time, "monotonic", return_value=102):
+            cache.put("new", {"x": 3}, 100)
+            self.assertEqual(cache.get("long"), {"x": 2})
+            self.assertIsNone(cache.get("short"))
+            self.assertEqual(cache.stats()["expired"], 1)
+            self.assertEqual(cache.stats()["evictions"], 0)
+
+    def test_raw_single_flight_and_independent_results(self):
+        b = self.bridge
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        started, release = threading.Event(), threading.Event()
+        deadline = time.monotonic() + 30
+        def fetch(*args):
+            started.set()
+            if not release.wait(3):
+                raise RuntimeError("test release timed out")
+            return {"meta": {"id": SERIES_ID}}, b'{"meta":{"id":"' + SERIES_ID.encode() + b'"}}', deadline
+        def request():
+            b.DETAIL_TRACE.value = {"failed": False, "deadline": float("inf"), "count": 0}
+            try:
+                result = b.raw_request("sh", "meta/series/flight-test.json")
+                return result, dict(b.DETAIL_TRACE.value)
+            finally:
+                b.DETAIL_TRACE.value = None
+        with patch.object(b, "CACHE", b.Cache(4096, 8)), patch.object(b, "_fetch_raw", side_effect=fetch) as mock:
+            initial = b.RAW_JOINED
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                first = pool.submit(request)
+                self.assertTrue(started.wait(3))
+                others = [pool.submit(request) for _ in range(3)]
+                try:
+                    stop = time.monotonic() + 2
+                    while b.RAW_JOINED < initial + 3 and time.monotonic() < stop:
+                        time.sleep(0.005)
+                    self.assertEqual(b.RAW_JOINED, initial + 3)
+                finally:
+                    release.set()
+                results = [f.result(3) for f in [first, *others]]
+            self.assertEqual(mock.call_count, 1)
+            self.assertFalse(b.RAW_FLIGHTS)
+            for value, trace in results:
+                self.assertEqual(value["meta"]["id"], SERIES_ID)
+                self.assertEqual(trace, {"failed": False, "deadline": deadline, "count": 1})
+            results[0][0]["meta"]["id"] = "mutated"
+            self.assertEqual(results[1][0]["meta"]["id"], SERIES_ID)
+
+    def test_raw_failure_is_not_cached_and_marks_dependency(self):
+        b = self.bridge
+        with patch.object(b, "CACHE", b.Cache(4096, 8)), patch.object(b, "_fetch_raw", return_value=(None, None, None)) as mock:
+            b.DETAIL_TRACE.value = {"failed": False, "deadline": float("inf"), "count": 0}
+            try:
+                self.assertIsNone(b.raw_request("sh", "meta/series/error.json"))
+                self.assertTrue(b.DETAIL_TRACE.value["failed"])
+                self.assertIsNone(b.raw_request("sh", "meta/series/error.json"))
+                self.assertEqual(mock.call_count, 2)
+                self.assertFalse(b.RAW_FLIGHTS)
+            finally:
+                b.DETAIL_TRACE.value = None
+
     def test_manifest_exposes_no_watch_state(self):
         m = self.get("/manifest.json")
         self.assertFalse(any(isinstance(x, str) and x == "watch_state" or isinstance(x, dict) and x.get("name") == "watch_state" for x in m["resources"]))
