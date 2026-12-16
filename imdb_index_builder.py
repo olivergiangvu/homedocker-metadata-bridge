@@ -29,7 +29,7 @@ CREATE TABLE episodes (
 ) WITHOUT ROWID;
 CREATE TABLE index_info (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 """
-RAW_RATINGS_SCHEMA = "CREATE TABLE raw_ratings (id TEXT PRIMARY KEY, rating REAL NOT NULL, votes INTEGER NOT NULL) WITHOUT ROWID;"
+RAW_RATINGS_SCHEMA = "CREATE TEMP TABLE raw_ratings (id TEXT PRIMARY KEY, rating REAL NOT NULL, votes INTEGER NOT NULL) WITHOUT ROWID;"
 CANARIES = (("tt0903747", "tt0959621"), ("tt0944947", "tt1480055"))
 
 
@@ -99,6 +99,8 @@ def build_db(path, source=tsv, min_rows=100000, canaries=CANARIES):
         db.execute("PRAGMA cache_size=-16384")
         db.execute("PRAGMA page_size=4096")
         db.executescript(SCHEMA + RAW_RATINGS_SCHEMA)
+        db.execute("PRAGMA temp.cache_size=-16384")
+        db.execute("CREATE TEMP TABLE mappings (episode_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL) WITHOUT ROWID")
         for batch in batches(rating_rows(source("title.ratings"))):
             db.executemany("INSERT INTO raw_ratings VALUES (?,?,?)", batch)
         db.commit()
@@ -107,25 +109,27 @@ def build_db(path, source=tsv, min_rows=100000, canaries=CANARIES):
         if raw_count < min_rows:
             raise ValueError("ratings dataset unexpectedly small")
         for batch in batches(episode_rows(source("title.episode"))):
-            db.executemany("INSERT INTO episodes(episode_id,parent_id,season,episode) VALUES (?,?,?,?)", batch)
+            db.executemany("INSERT INTO mappings VALUES (?,?,?,?)", batch)
         db.commit()
-        total = db.execute("SELECT count(*) FROM episodes").fetchone()[0]
+        total = db.execute("SELECT count(*) FROM mappings").fetchone()[0]
         print(f"episode mapping rows={total:,}", flush=True)
         if total < min_rows:
             raise ValueError("episode dataset unexpectedly small")
-        # Keep unrated mappings too: an unrated duplicate must veto an ambiguous pair.
-        db.execute("UPDATE episodes SET (rating,votes) = "
-                   "(SELECT rating,votes FROM raw_ratings WHERE id=episode_id) "
-                   "WHERE episode_id IN (SELECT id FROM raw_ratings)")
-        db.execute("DROP TABLE raw_ratings")
-        db.commit()
-        # Retain all rated slots, including unrated siblings that veto ambiguity.
-        db.execute("CREATE INDEX episodes_parent_pair ON episodes(parent_id,season,episode)")
-        db.execute("CREATE TEMP TABLE rated_pairs AS SELECT DISTINCT parent_id,season,episode FROM episodes WHERE rating IS NOT NULL")
-        db.execute("CREATE UNIQUE INDEX temp.rated_pairs_key ON rated_pairs(parent_id,season,episode)")
-        db.execute("DELETE FROM episodes AS e WHERE rating IS NULL AND NOT EXISTS ("
-                   "SELECT 1 FROM rated_pairs p WHERE p.parent_id=e.parent_id AND p.season=e.season AND p.episode=e.episode)")
+        # Full mapping staging is temporary. Publish only rated slots and
+        # their ambiguity siblings; never write millions of irrelevant rows
+        # into the final database and then delete them.
+        db.execute("INSERT INTO episodes(episode_id,parent_id,season,episode,rating,votes) "
+                   "SELECT m.episode_id,m.parent_id,m.season,m.episode,r.rating,r.votes "
+                   "FROM raw_ratings r JOIN mappings m ON m.episode_id=r.id")
+        db.execute("CREATE TEMP TABLE rated_pairs AS SELECT DISTINCT parent_id,season,episode FROM episodes")
+        db.execute("CREATE INDEX temp.mapping_pair ON mappings(parent_id,season,episode)")
+        db.execute("INSERT INTO episodes(episode_id,parent_id,season,episode) "
+                   "SELECT m.episode_id,m.parent_id,m.season,m.episode FROM rated_pairs p "
+                   "JOIN mappings m ON m.parent_id=p.parent_id AND m.season=p.season AND m.episode=p.episode "
+                   "LEFT JOIN raw_ratings r ON r.id=m.episode_id WHERE r.id IS NULL")
         db.execute("DROP TABLE rated_pairs")
+        db.execute("DROP TABLE mappings")
+        db.execute("DROP TABLE raw_ratings")
         db.commit()
         stored = db.execute("SELECT count(*) FROM episodes").fetchone()[0]
         print(f"compact stored rows={stored:,}; removed unrated-only mappings={total-stored:,}", flush=True)
@@ -133,6 +137,7 @@ def build_db(path, source=tsv, min_rows=100000, canaries=CANARIES):
             db.executemany("UPDATE episodes SET title=?, original_title=?, year=? "
                            "WHERE episode_id=? AND rating IS NOT NULL", batch)
         db.commit()
+        db.execute("CREATE INDEX episodes_parent_pair ON episodes(parent_id,season,episode)")
         rated = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL").fetchone()[0]
         verified = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL AND title IS NOT NULL AND year IS NOT NULL").fetchone()[0]
         print(f"rated={rated:,} rated_with_title_year={verified:,}", flush=True)
