@@ -32,8 +32,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t hashes < <(sed -n "/^done <<'HASHES'$/,/^HASHES$/{ /^done /d; /^HASHES$/d; p; }" scripts/deploy_v103_homedocker.sh)
-          test "${#hashes[@]}" -eq 13
+          helper=scripts/deploy_v103_homedocker.sh
+          count=13
+          if [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-beta2 ]]; then
+            # Keep the historical helper immutable; qualify the separate beta manifest.
+            test "$(git hash-object scripts/deploy_v103_homedocker.sh)" = 9782b385a3038ad3d63813842fccc2d0b5c147c4
+            helper=scripts/qualify_beta2_homedocker.sh
+            count=20
+            bash -n "$helper"
+          fi
+          mapfile -t hashes < <(sed -n "/^done <<'HASHES'$/,/^HASHES$/{ /^done /d; /^HASHES$/d; p; }" "$helper")
+          test "${#hashes[@]}" -eq "$count"
           for entry in "${hashes[@]}"; do
             read -r expected file <<< "$entry"
             actual="$(git hash-object "$file")"
@@ -43,7 +52,7 @@ jobs:
             fi
           done
       - name: Compile Python sources
-        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py source_config.py scripts tests
+        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py source_config.py identity_shadow.py identity_worker.py identity_snapshot.py identity_runtime.py scripts tests
       - name: Compile native refresh helper and run offline tests
         run: |
           g++ -std=c++17 -O3 -Wall -Wextra imdb_native.cpp -o /tmp/imdb-native -lsqlite3 -lz
