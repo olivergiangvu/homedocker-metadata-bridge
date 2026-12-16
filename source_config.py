@@ -125,10 +125,15 @@ class Store:
     def __init__(self,directory,sh,sh2):
         self.dir=Path(directory)
         self.path=self.dir/"sources.json"
+        self.pending_path=self.dir/"sources.pending.json"
         self.token_path=self.dir/"source-admin.token"
         self.origins_path=self.dir/"source-origins.json"
         self.defaults={"schema":1,"primary":record("sh","SH / AIOMetadata",sh),"secondary":[record("tvdb","SH2 / TVDB",sh2)],"addon_base":""}
-        self.active=self.load()
+        self.active=self.load(self.path)
+        self.activation_error=False
+        self.refresh_managed()
+
+    def refresh_managed(self):
         self.managed={x["id"] for x in [self.active["primary"],*self.active["secondary"]]
                       if x["id"] not in ("sh","tvdb") or x["url"]!=next((y["url"] for y in [self.defaults["primary"],*self.defaults["secondary"]] if y["id"]==x["id"]),None)}
 
@@ -141,7 +146,7 @@ class Store:
         return allowed
 
     def validate(self,c):
-        if not isinstance(c,dict) or c.get("schema")!=1 or not isinstance(c.get("primary"),dict) or not isinstance(c.get("secondary"),list) or len(c["secondary"])>MAX_SECONDARY:
+        if not isinstance(c,dict) or type(c.get("schema")) is not int or c.get("schema")!=1 or not isinstance(c.get("primary"),dict) or not isinstance(c.get("secondary"),list) or len(c["secondary"])>MAX_SECONDARY:
             raise ConfigError("Invalid source configuration")
         p=c["primary"]
         if p.get("id")!="sh" or p.get("enabled") is not True:
@@ -163,10 +168,33 @@ class Store:
         if base: base=origin(base)
         return {"schema":1,"primary":primary,"secondary":secondary,"addon_base":base}
 
-    def load(self):
-        try: return self.validate(json.loads(read_private(self.path)))
+    def load(self,path=None):
+        if path is None:
+            try: return self.validate(json.loads(read_private(self.pending_path)))
+            except FileNotFoundError: return self.load(self.path)
+            except (OSError,ValueError,TypeError): raise ConfigError("Pending source configuration invalid") from None
+        try: return self.validate(json.loads(read_private(path)))
         except FileNotFoundError: return self.defaults
         except (OSError,ValueError,TypeError): raise ConfigError("Private source configuration invalid") from None
+
+    def activate_pending(self):
+        # Called only on process startup before caches or HTTP handlers run.
+        with LOCK:
+            try: candidate=self.validate(json.loads(read_private(self.pending_path)))
+            except FileNotFoundError: return
+            except (OSError,ValueError,TypeError):
+                self.activation_error=True
+                return
+            try:
+                if candidate["primary"]["url"]!=self.active["primary"]["url"]:
+                    if "meta" not in resources(probe(candidate["primary"]["url"])):
+                        raise ConfigError("Invalid primary")
+                atomic(self.path,json.dumps(candidate,separators=(",",":"),ensure_ascii=True).encode())
+                self.active=candidate
+                self.refresh_managed()
+                self.pending_path.unlink(missing_ok=True)
+            except (OSError,ValueError):
+                self.activation_error=True
 
     def bases(self):
         return {x["id"]:x["url"].rsplit("/manifest.json",1)[0] for x in [self.active["primary"],*self.active["secondary"]] if x["enabled"]}
@@ -190,15 +218,20 @@ class Store:
                         "capability":"canonical" if x["id"]=="sh" else "verified legacy enrichment" if x["id"]=="tvdb" else "catalog/search"}
             return {"primary":safe(c["primary"]),"secondary":[safe(x) for x in c["secondary"]],
                     "addon_manifest":c["addon_base"]+"/manifest.json" if c["addon_base"] else None,
-                    "revision":fingerprint(c),"pending_restart":c!=self.active,"max_secondary":MAX_SECONDARY}
+                    "revision":fingerprint(c),"pending_restart":c!=self.active,"activation_error":self.activation_error,"max_secondary":MAX_SECONDARY}
 
     def change(self,action):
         # Optimistic revision + mutex prevents concurrent lost edits. No in-flight config mutation.
         with LOCK:
+            if not isinstance(action,dict): raise ConfigError("Invalid operation")
             c=self.load()
             if action.get("revision")!=fingerprint(c): raise ConfigError("Configuration changed; reload and try again")
             op=action.get("action")
             ident=action.get("id")
+            if op=="discard":
+                self.pending_path.unlink(missing_ok=True)
+                self.activation_error=False
+                return self.view()
             if op=="manifest":
                 c={**c,"addon_base":origin(action.get("url"))}
             elif op=="add":
@@ -227,5 +260,5 @@ class Store:
                     if required not in resources(obj): raise ConfigError("Source lacks required "+required+" capability")
             encoded=json.dumps(c,separators=(",",":"),ensure_ascii=True).encode()
             if len(encoded)>MAX_CONFIG: raise ConfigError("Source configuration too large")
-            atomic(self.path,encoded)
+            atomic(self.pending_path,encoded)
             return self.view()
