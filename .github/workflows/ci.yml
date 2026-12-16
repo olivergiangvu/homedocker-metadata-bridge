@@ -34,7 +34,17 @@ jobs:
           set -euo pipefail
           helper=scripts/deploy_v103_homedocker.sh
           count=13
-          if [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-ui ]]; then
+          if grep -Fxq 'VERSION = "1.1.0"' bridge.py; then
+            helper=scripts/deploy_v110_homedocker.sh
+            count=23
+            bash -n "$helper"
+            test "$(git hash-object provider_ratings.py)" = d07488cb916c7508a8538a4743338094b0b570b7
+            test "$(git hash-object runtime_config.py)" = 9fe53a696cbd4471066cb503b55d115aca483be5
+            test "$(git hash-object dashboard.py)" = 37c3ff86d6614b2bb9bbdab34a81e491fdc32c52
+            test "$(git hash-object source_config.py)" = 5bc489dfa08d9d6483c33d2d1090859cec982921
+            test "$(git hash-object web/app.js)" = 1f548594acbc7261ff2d709a9e8d93c4a455e336
+            test "$(git hash-object web/style.css)" = a4efaafd04561b605ad5228d8954408edc51782e
+          elif [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-ui ]]; then
             helper=scripts/deploy_ui_beta_homedocker.sh
             count=23
             bash -n "$helper"
