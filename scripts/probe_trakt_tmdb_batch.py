@@ -265,6 +265,132 @@ def compare(meta,sid,rows,tr,tm):
     # coverage estimate; provider data may share the same upstream origin.
     return stats,results
 
+def score(value,votes,minimum):
+    return float(value) if rated(value) and type(votes) is int and votes>=minimum else None
+
+def rating_plan(meta,sid,rows,tr,tm,minimum=20):
+    """Estimate native > IMDb > Trakt > TMDB without requiring an IMDb hit.
+    Inputs are the already parent-verified season payloads from run().
+    Plans stay in memory; no API calls, metadata writes or approvals here.
+    """
+    if type(minimum) is not int or minimum<1 or meta.get("id")!=sid or claims(meta,"imdb")!={sid}:
+        raise ValueError("invalid rating plan scope")
+    vs=meta["videos"]
+    if any(len(x)>4000 or any(not isinstance(v,dict) for v in x) for x in (vs,rows,tr,tm)) or any(r.get("parent_id")!=sid for r in rows):
+        raise ValueError("snapshot bound/parent")
+    # Ignore generic titles in every language supported by the existing
+    # resolver's conservative patterns; never match by date alone.
+    def named(s):
+        k=name(s)
+        if re.fullmatch(r"(?:épisode|episódio|episodio|odcinek|серия|эпизод|kapitel|capítulo|chapter|part|episode|ep|folge|tập)\s*\d+(?:\s+\d+)?",k):
+            return ""
+        if re.fullmatch(r"(?:第\s*)?\d+\s*(?:話|话|集|回|화|편)",k) or re.fullmatch(r"[\u4e00-\u9fff]+[一二三四五六七八九十百零]+[話话集回]",k):
+            return ""
+        return k
+    def names(items,title,date):
+        return group(items,lambda x:(named(title(x)),date(x)))
+    sn=names(vs,lambda v:v.get("title") or v.get("name"),shday)
+    tn=names(tr,lambda v:v.get("title"),lambda v:day(v.get("first_aired")))
+    mn=names(tm,lambda v:v.get("name"),lambda v:day(v.get("air_date")))
+    sp=group(vs,pair); sv=group(vs,lambda v:v.get("id"))
+    ti=group(tr,lambda v:num(ids(v).get("trakt")))
+    ei=group(tr,lambda v:imdb(ids(v).get("imdb")))
+    li=group(tr,lambda v:num(ids(v).get("tmdb")))
+    tp=group(tr,lambda v:pair(v,"trakt"))
+    mi=group(tm,lambda v:num(v.get("id")))
+    mp=group(tm,lambda v:pair(v,"tmdb"))
+    ri=group(rows,lambda v:imdb(v.get("episode_id")))
+    rp=group(rows,pair)
+    # Include conflicting and already-rated source claims in ownership checks.
+    si=C.defaultdict(list); sm=C.defaultdict(list)
+    for v in vs:
+        for x in claims(v,"imdb"): si[x].append(v)
+        for x in claims(v,"tmdb"): sm[x].append(v)
+    stats=C.Counter()
+    proposals=[]
+    def direct(e,index,title,date):
+        k=(named(title),date)
+        return unique(sn,k) if all(k) and unique(index,k) is e else None
+    def offer(t,m):
+        eid=imdb(ids(t).get("imdb")) if t else None
+        mid=num(m.get("id")) if m else num(ids(t).get("tmdb"))
+        td=day(t.get("first_aired")) if t else None
+        md=day(m.get("air_date")) if m else None
+        if t and m and td!=md:
+            stats["fallback_provider_date_conflict"]+=1
+            return
+        d=td if t else md
+        if not d or d>=TODAY:
+            return
+        options=[x for x in (
+            direct(t,tn,t.get("title"),td) if t else None,
+            direct(m,mn,m.get("name"),md) if m else None,
+            unique(si,eid) if eid else None,
+            unique(sm,mid) if mid else None) if x is not None]
+        if not options:
+            return
+        v=options[0]
+        if any(x is not v for x in options) or shday(v)!=d:
+            stats["fallback_identity_conflict"]+=1
+            return
+        ci,cm=claims(v,"imdb"),claims(v,"tmdb")
+        if len(ci)>1 or len(cm)>1 or "INVALID" in ci or "INVALID" in cm:
+            return
+        if (eid and ci and ci!={eid}) or (mid and cm and cm!={mid}):
+            stats["fallback_identity_conflict"]+=1
+            return
+        eid=eid or (next(iter(ci)) if ci else None)
+        mid=mid or (next(iter(cm)) if cm else None)
+        if eid==sid or (eid and len(si.get(eid,[]))>1) or (mid and len(sm.get(mid,[]))>1):
+            return
+        p=pair(v); vid=v.get("id")
+        if not p or unique(sp,p) is not v or unique(sv,vid) is not v or vid!=f"{sid}:{p[0]}:{p[1]}":
+            return
+        row=unique(ri,eid)
+        local=score(row.get("rating"),row.get("votes"),20) if row and pair(row) and unique(rp,pair(row)) is row and row.get("year")==d.year else None
+        trscore=score(t.get("rating"),t.get("votes"),minimum) if t else None
+        tmscore=score(m.get("vote_average"),m.get("vote_count"),minimum) if m else None
+        proposals.append((vid,eid,mid,num(ids(t).get("trakt")) if t else None,local,trscore,tmscore))
+    for t in tr:
+        tid=num(ids(t).get("trakt")); eid=imdb(ids(t).get("imdb")); mid=num(ids(t).get("tmdb")); p=pair(t,"trakt")
+        if not tid or not p or unique(ti,tid) is not t or unique(tp,p) is not t or (eid and unique(ei,eid) is not t) or (mid and unique(li,mid) is not t):
+            continue
+        m=unique(mi,mid)
+        if mid and len(mi.get(mid,[]))>1:
+            continue
+        if m and (not pair(m,"tmdb") or unique(mp,pair(m,"tmdb")) is not m):
+            continue
+        offer(t,m)
+    for m in tm:
+        mid=num(m.get("id")); p=pair(m,"tmdb")
+        # A linked but conflicting Trakt row cannot be bypassed as TMDB-only.
+        if mid and p and unique(mi,mid) is m and unique(mp,p) is m and not li.get(mid):
+            offer(None,m)
+    counts=[C.Counter(x[i] for x in proposals if x[i] is not None) for i in range(4)]
+    plan={}
+    for vid,eid,mid,tid,local,trscore,tmscore in proposals:
+        if any(counts[i][x]!=1 for i,x in enumerate((vid,eid,mid,tid)) if x is not None):
+            stats["fallback_duplicate_claim"]+=1
+            continue
+        v=unique(sv,vid)
+        if rated(v.get("rating")) or v.get("available") is False:
+            continue
+        if local is not None:
+            chosen=("imdb",local)
+        elif trscore is not None:
+            chosen=("trakt",trscore)
+        elif tmscore is not None:
+            chosen=("tmdb",tmscore)
+        else:
+            stats["identity_found_no_qualified_rating"]+=1
+            continue
+        plan[vid]={"rating":chosen[1],"ratingSource":chosen[0]}
+        stats["selected_"+chosen[0]]+=1
+        if not eid:
+            stats["selected_without_imdb_id"]+=1
+    stats["total_projected_additions"]=len(plan)
+    return stats,plan
+
 def run():
     active=subprocess.check_output(["sudo","docker","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',CONTAINER],text=True).strip()
     if active!=BASELINE:
@@ -332,6 +458,13 @@ def run():
                 raise ValueError("invalid TMDB season")
             tm.extend(eps);fetched.add(n)
         st,results=compare(meta,sid,snap["rows"],tr,tm)
+        for minimum in (20,10,5):
+            fs,plan=rating_plan(meta,sid,snap["rows"],tr,tm,minimum)
+            print("FALLBACK",label,"min_votes",minimum,json.dumps(dict(fs),sort_keys=True),flush=True)
+            if minimum==20:
+                st.update(fs)
+            else:
+                st["projected_additions_min_"+str(minimum)]=len(plan)
         if state()!=initial or local_snapshot(sid)["token"]!=snap["token"] or fetch(BASE+"/meta/series/"+sid+".json")["meta"]!=meta:
             raise ValueError("snapshot changed")
         total.update(st)
