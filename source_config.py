@@ -128,6 +128,7 @@ class Store:
         self.dir=Path(directory)
         self.path=self.dir/"sources.json"
         self.pending_path=self.dir/"sources.pending.json"
+        self.manifest_path=self.dir/"addon-manifest.json"
         self.token_path=self.dir/"source-admin.token"
         self.origins_path=self.dir/"source-origins.json"
         self.defaults={"schema":1,"primary":record("sh","SH / AIOMetadata",sh),"secondary":[record("tvdb","SH2 / TVDB",sh2)],"addon_base":""}
@@ -219,8 +220,12 @@ class Store:
                 return {"id":x["id"],"name":x["name"],"origin":url_origin(x["url"]),"enabled":x["enabled"],
                         "role":"primary" if x["id"]=="sh" else "secondary",
                         "capability":"canonical" if x["id"]=="sh" else "verified legacy enrichment" if x["id"]=="tvdb" else "catalog/search"}
+            try: base=origin(json.loads(read_private(self.manifest_path)))
+            except FileNotFoundError: base=c["addon_base"]
             return {"primary":safe(c["primary"]),"secondary":[safe(x) for x in c["secondary"]],
-                    "addon_manifest":c["addon_base"]+"/manifest.json" if c["addon_base"] else None,
+                    "active_primary":safe(self.active["primary"]),
+                    "active_secondary":[safe(x) for x in self.active["secondary"]],
+                    "addon_manifest":base+"/manifest.json" if base else None,
                     "revision":fingerprint(c),"pending_restart":any(c[k]!=self.active[k] for k in ("primary","secondary")),"activation_error":self.activation_error,"max_secondary":MAX_SECONDARY}
 
     def change(self,action):
@@ -236,7 +241,11 @@ class Store:
                 self.activation_error=False
                 return self.view()
             if op=="manifest":
-                c={**c,"addon_base":origin(action.get("url"))}
+                base=origin(action.get("url"))
+                if urllib.parse.urlsplit(base).port==18124:
+                    raise ConfigError("Use the addon endpoint, not the private console")
+                atomic(self.manifest_path,json.dumps(base).encode())
+                return self.view()
             elif op=="add":
                 if len(c["secondary"])>=MAX_SECONDARY: raise ConfigError("Secondary limit reached")
                 c={**c,"secondary":[*c["secondary"],record("s"+secrets.token_hex(6),action.get("name"),action.get("url"))]}
