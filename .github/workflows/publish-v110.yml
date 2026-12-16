@@ -1,0 +1,56 @@
+name: Publish approved v1.1.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v110.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'olivergiangvu/homedocker-metadata-bridge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: publish-v1-1-0
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Publish exact owner-approved live revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          QUALIFIED=7a6497fbc1fc0c699cf36fe56ec8ddf0ac000de8
+          git merge-base --is-ancestor "$QUALIFIED" "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49862515826" | jq -e --arg sha "$QUALIFIED" '.head_sha==$sha and .name=="CI" and .status=="completed" and .conclusion=="success"' >/dev/null
+          if gh release view v1.1.0 >/dev/null 2>&1; then
+            git fetch origin refs/tags/v1.1.0
+            test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$QUALIFIED"
+            echo 'Already published at exact qualified revision.'
+            exit 0
+          fi
+          git diff --exit-code "$QUALIFIED" "$GITHUB_SHA" -- . ':(exclude).github/workflows/publish-v110.yml'
+          if git ls-remote --exit-code --tags origin refs/tags/v1.1.0 >/dev/null 2>&1; then
+            echo 'Tag already exists without release; manual review required.'
+            exit 1
+          fi
+          NOTES="$(mktemp)"
+          git show "$QUALIFIED:docs/releases/v1.1.0.md" > "$NOTES"
+          # Add final live qualification without modifying the qualified source tree.
+          cat >> "$NOTES" <<'EOF'
+
+          ## Official stable publication
+          Owner approved publication after final live activation. Exact source revision: 7a6497fbc1fc0c699cf36fe56ec8ddf0ac000de8. CI #49862515826 passed. HomeDocker deployment exit 0; 1076 anime ratings, core 474/474, generic 336/336, metadata parity, configuration and UI assets PASS. Core warm median 8.015 ms, Docker RAM 37.64 MiB, CPU 0.08%, no OOM. Source release only; existing HomeDocker installation requires no rebuild. Final acceptance recorded in PR #38.
+          EOF
+          gh release create v1.1.0 --target "$QUALIFIED" --title 'Metadata Aggregator for AIOStreams v1.1.0 — Multi-provider Ratings & Unified Configuration' --notes-file "$NOTES" --latest
+          git fetch origin refs/tags/v1.1.0
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$QUALIFIED"
+          gh release view v1.1.0 --json tagName,isDraft,isPrerelease,url
