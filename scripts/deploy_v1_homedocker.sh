@@ -65,7 +65,7 @@ while read -r expected f; do
     echo "Candidate source hash mismatch: $f" >&2; exit 2;
   }
 done <<'HASHES'
-984173af18b87af17964620570606ab2a6945c2c bridge.py
+3a5f86dea449914feadeb10198c9ff7e83c381fc bridge.py
 469735a7139ac5977f098431abb166f2b4dbb06e compose.yml
 2b70fe57b34a885434c71787a4f316fc0b1d4fa8 Dockerfile
 7354f22e14ebdad104ebbf40682bae462eaa8da7 episode_ratings.py
@@ -73,10 +73,10 @@ d313cb3d116f418f92e5c345f752297cd0fd019a imdb_index_builder.py
 4842b27b1a704f154eb8abc3124d4a2cb28047a3 refresh_scheduler.py
 d6ace29cd88fc9aa3395ab6b2956bbc5568102e5 imdb_native.cpp
 92f1ba1a74576f9c48c5d02b9b3fac90ffa5608f dashboard.py
-8312fa05cfb370e288ae8eb6906eed96e69135cc source_config.py
+58f2419f0130640859d0fc7ddf6af0ea0775ca34 source_config.py
 e735881c00c68dbc09cf274d0b8efc4670402d23 web/index.html
 977db3492a8dba90b4ad03f2a9437bce4e7d11d1 web/style.css
-b323569642f9dfd685370c432706a9773b5aaf50 web/app.js
+b274ba0faaa9fb0dcf28943e26817fbaba995d65 web/app.js
 ca21ec9a747c27843c3550932e15b6eb1b1b9e1e web/icon.svg
 HASHES
 python3 -B -c 'import pathlib,sys; [compile(p.read_bytes(),str(p),"exec") for p in pathlib.Path(sys.argv[1]).glob("*.py")]' "$WORK/target"
