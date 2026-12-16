@@ -66,7 +66,7 @@ while read -r expected f; do
     echo "Candidate source hash mismatch: $f" >&2; exit 2;
   }
 done <<'HASHES'
-e5b043970bf9f449030c73c80e6908a52d39c1bd bridge.py
+aae1cf718a43949028cea1822df55298e607b1a0 bridge.py
 225acf84f4f32fa98c2c9be6305cdf463d7f94 compose.yml
 2b70fe57b34a885434c71787a4f316fc0b1d4fa8 Dockerfile
 fdbf337c9612804951b7c5f45aa0b4b559db53b5 episode_ratings.py
@@ -147,7 +147,7 @@ curl -fsS --max-time 6 http://127.0.0.1:18124/ui/api/sources |
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:18123/ui/api/status)" == 404 ]]
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:18123/ui/api/sources)" == 404 ]]
 curl -fsS http://127.0.0.1:18123/ratings/status |
-  python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s["status"]=="ready"'
+  python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s["status"]=="ready" and s["min_votes"]==20'
 curl -fsS http://127.0.0.1:18123/ratings/refresh/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s.get("phase")!="state_unavailable"'
 # Confirm the exact reported regression on this HomeDocker installation.
