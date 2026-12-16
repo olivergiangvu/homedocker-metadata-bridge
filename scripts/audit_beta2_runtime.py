@@ -61,7 +61,10 @@ def probe(mode):
     catalogs=manifest.get("catalogs",[])
     assert len(catalogs)==198
     assert sum(any(e.get("name")=="search" for e in c.get("extra",[])) for c in catalogs)==10
-    result={"mode":mode,"state":state,"manifest":digest(manifest),"series":{}}
+    assert manifest["version"]==("1.0.3" if mode=="baseline" else "1.1.0-beta.2a")
+    # A candidate must advertise its own version; all other manifest fields must agree.
+    manifest_contract={k:v for k,v in manifest.items() if k!="version"}
+    result={"mode":mode,"state":state,"manifest":digest(manifest_contract),"series":{}}
     all_warm=[]
     for sid in SAMPLES:
         path="/meta/series/"+sid+".json"
