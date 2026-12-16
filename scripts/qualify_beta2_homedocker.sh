@@ -94,6 +94,7 @@ c44c07a5df0851ecd7b2701331c52456f27536d9 identity_runtime.py
 1a59bf928c91ca2ce57b940e0a1653c97cb5072b scripts/audit_beta2_runtime.py
 c09cc127883f4e3fd5de4b213d0a88cc585229a5 scripts/audit_universal_ratings.py
 73917eb1c4af5a984e087326986a4db2a45257ed scripts/audit_beta2_anime.py
+0d87c9bd21f9811f1faedec53006ee90df091c04 .dockerignore
 HASHES
 python3 -B -c 'import pathlib,sys; [compile(p.read_bytes(),str(p),"exec") for p in pathlib.Path(sys.argv[1]).rglob("*.py")]' "$WORK/target"
 for flag in 0 1; do
