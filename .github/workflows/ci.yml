@@ -34,7 +34,7 @@ jobs:
           set -euo pipefail
           helper=scripts/deploy_v103_homedocker.sh
           count=13
-          if [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-beta2 ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-beta2 || "$GITHUB_REF" == refs/heads/beta/v1.1.0-beta3 ]]; then
             # Keep the historical helper immutable; qualify the separate beta manifest.
             test "$(git hash-object scripts/deploy_v103_homedocker.sh)" = 9782b385a3038ad3d63813842fccc2d0b5c147c4
             helper=scripts/qualify_beta2_homedocker.sh
@@ -51,6 +51,12 @@ jobs:
               exit 1
             fi
           done
+      - name: Verify Beta 3A detached kernel
+        if: github.ref == 'refs/heads/beta/v1.1.0-beta3'
+        run: |
+          test "$(git hash-object identity_review.py)" = 8cc532364b236cb1cf37324d8735670af6ea6838
+          test "$(git hash-object identity_apply.py)" = 3c935b8b41e9f2d83380eb1f2ea205f78d9399c2
+          python -m py_compile identity_apply.py identity_review.py
       - name: Compile Python sources
         run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py source_config.py identity_shadow.py identity_worker.py identity_snapshot.py identity_runtime.py scripts tests
       - name: Compile native refresh helper and run offline tests
