@@ -45,6 +45,21 @@ data=d;render();failures=0;$("connection").textContent="● Live snapshot · aut
 }catch(e){failures++;$("connection").className="connection bad";$("connection").textContent=data?"Connection lost · showing last successful snapshot":"Monitoring unavailable · retrying";$("side-dot").className="dot bad";$("side-status").textContent="Disconnected";}finally{clearTimeout(timeout);active=false;$("reload").disabled=false;schedule();}}
 document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>setPage(b.dataset.page)));
 $("reload").addEventListener("click",load);
-$("theme").addEventListener("click",()=>{const root=document.documentElement;const dark=root.dataset.theme?root.dataset.theme==="dark":matchMedia("(prefers-color-scheme:dark)").matches;root.dataset.theme=dark?"light":"dark";});
+// Auto deliberately removes the override: CSS tracks system changes live.
+const themeKey="metadata-aggregator.theme";
+const themeModes=["system","light","dark"];
+function applyTheme(mode,persist=false){
+    if(!themeModes.includes(mode))mode="system";
+    const root=document.documentElement;
+    if(mode==="system")delete root.dataset.theme;
+    else root.dataset.theme=mode;
+    $("theme").value=mode;
+    if(persist){try{localStorage.setItem(themeKey,mode);}catch(e){/* storage unavailable */}}
+}
+let savedTheme="system";
+try{savedTheme=localStorage.getItem(themeKey)||"system";}catch(e){/* storage unavailable */}
+applyTheme(savedTheme);
+$("theme").addEventListener("change",()=>applyTheme($("theme").value,true));
+window.addEventListener("storage",e=>{if(e.key===themeKey||e.key===null)applyTheme(e.newValue||"system");});
 document.addEventListener("visibilitychange",()=>{clearTimeout(timer);if(!document.hidden)load();});
 load();
