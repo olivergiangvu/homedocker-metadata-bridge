@@ -1,5 +1,6 @@
 """Private source configuration, staged activation, and explicitly approved origins."""
 import hashlib
+import fcntl
 import hmac
 import json
 import os
@@ -49,6 +50,18 @@ def origin(value):
     host=u.hostname.lower()
     if ":" in host: host="["+host+"]"
     return u.scheme+"://"+host+(":"+str(u.port) if u.port and u.port!=(443 if u.scheme=="https" else 80) else "")
+
+
+def addon_base(value):
+    # Accept either the existing full manifest link or its base origin.
+    if isinstance(value,str):
+        value=value.strip()
+        if value.endswith("/manifest.json"):
+            value=value[:-len("/manifest.json")]
+    base=origin(value)
+    if urllib.parse.urlsplit(base).port==18124:
+        raise ConfigError("Use the addon endpoint, not the private console")
+    return base
 
 
 def url_origin(value):
@@ -129,6 +142,8 @@ class Store:
         self.path=self.dir/"sources.json"
         self.pending_path=self.dir/"sources.pending.json"
         self.manifest_path=self.dir/"addon-manifest.json"
+        self.apply_path=self.dir/"sources.apply.json"
+        self.applying=False
         self.token_path=self.dir/"source-admin.token"
         self.origins_path=self.dir/"source-origins.json"
         self.defaults={"schema":1,"primary":record("sh","SH / AIOMetadata",sh),"secondary":[record("tvdb","SH2 / TVDB",sh2)],"addon_base":""}
@@ -184,7 +199,11 @@ class Store:
     def activate_pending(self):
         # Called only on process startup before caches or HTTP handlers run.
         with LOCK:
-            try: candidate=self.validate(json.loads(read_private(self.pending_path)))
+            try:
+                candidate=self.validate(json.loads(read_private(self.pending_path)))
+                approved=json.loads(read_private(self.apply_path))
+                if approved!=fingerprint(candidate):
+                    raise ConfigError("Pending configuration was not approved for activation")
             except FileNotFoundError: return
             except (OSError,ValueError,TypeError):
                 self.activation_error=True
@@ -199,6 +218,39 @@ class Store:
                 self.pending_path.unlink(missing_ok=True)
             except (OSError,ValueError):
                 self.activation_error=True
+            finally:
+                self.apply_path.unlink(missing_ok=True)
+
+    def seed_manifest(self,value):
+        # Provisioning is explicit; never derive a public address from UI Host.
+        with LOCK:
+            try: return addon_base(json.loads(read_private(self.manifest_path)))
+            except FileNotFoundError:
+                base=self.active["addon_base"] or addon_base(value)
+                atomic(self.manifest_path,json.dumps(base).encode())
+                return base
+
+    def prepare_apply(self,revision):
+        # Hold the scheduler flock until the process exits. No Docker socket.
+        with LOCK:
+            if self.applying: raise ConfigError("Activation already in progress")
+            c=self.load()
+            if revision!=fingerprint(c): raise ConfigError("Configuration changed; reload and try again")
+            if not any(c[k]!=self.active[k] for k in ("primary","secondary")):
+                raise ConfigError("No pending source changes")
+            lock=(self.dir/".scheduler.lock").open("a")
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                lock.close()
+                raise ConfigError("IMDb refresh is running; apply when it completes") from None
+            try:
+                atomic(self.apply_path,json.dumps(fingerprint(c)).encode())
+            except BaseException:
+                lock.close()
+                raise
+            self.applying=True
+            return lock
 
     def bases(self):
         return {x["id"]:x["url"].rsplit("/manifest.json",1)[0] for x in [self.active["primary"],*self.active["secondary"]] if x["enabled"]}
@@ -220,17 +272,20 @@ class Store:
                 return {"id":x["id"],"name":x["name"],"origin":url_origin(x["url"]),"enabled":x["enabled"],
                         "role":"primary" if x["id"]=="sh" else "secondary",
                         "capability":"canonical" if x["id"]=="sh" else "verified legacy enrichment" if x["id"]=="tvdb" else "catalog/search"}
-            try: base=origin(json.loads(read_private(self.manifest_path)))
-            except FileNotFoundError: base=c["addon_base"]
+            try: base=addon_base(json.loads(read_private(self.manifest_path)))
+            except FileNotFoundError: base=self.active["addon_base"]
+            configured=bool(base)
+            if not base: base="http://127.0.0.1:18123"
             return {"primary":safe(c["primary"]),"secondary":[safe(x) for x in c["secondary"]],
                     "active_primary":safe(self.active["primary"]),
                     "active_secondary":[safe(x) for x in self.active["secondary"]],
-                    "addon_manifest":base+"/manifest.json" if base else None,
+                    "addon_manifest":base+"/manifest.json", "manifest_configured":configured, "active_revision":fingerprint(self.active), "applying":self.applying,
                     "revision":fingerprint(c),"pending_restart":any(c[k]!=self.active[k] for k in ("primary","secondary")),"activation_error":self.activation_error,"max_secondary":MAX_SECONDARY}
 
     def change(self,action):
         # Optimistic revision + mutex prevents concurrent lost edits. No in-flight config mutation.
         with LOCK:
+            if self.applying: raise ConfigError("Activation already in progress")
             if not isinstance(action,dict): raise ConfigError("Invalid operation")
             c=self.load()
             if action.get("revision")!=fingerprint(c): raise ConfigError("Configuration changed; reload and try again")
@@ -238,12 +293,11 @@ class Store:
             ident=action.get("id")
             if op=="discard":
                 self.pending_path.unlink(missing_ok=True)
+                self.apply_path.unlink(missing_ok=True)
                 self.activation_error=False
                 return self.view()
             if op=="manifest":
-                base=origin(action.get("url"))
-                if urllib.parse.urlsplit(base).port==18124:
-                    raise ConfigError("Use the addon endpoint, not the private console")
+                base=addon_base(action.get("url"))
                 atomic(self.manifest_path,json.dumps(base).encode())
                 return self.view()
             elif op=="add":
