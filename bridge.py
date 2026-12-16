@@ -1237,7 +1237,7 @@ def search(media_type, value):
     aliasmap = rules.get("search_aliases") or {}
     if isinstance(aliasmap, dict):
         terms += [x for x in aliasmap.get(normalize(value), []) if isinstance(x, str)][:3]
-    manifests = {p: request_json(p, "manifest.json") or {} for p in BASES}
+    manifests = {p: request_json(p, "manifest.json") or {} for p in ("sh", "tvdb") if p in BASES}
     by_provider = {}
     for provider, data in manifests.items():
         catalogs = [c for c in data.get("catalogs") or []
