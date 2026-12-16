@@ -43,7 +43,7 @@ curl -fsS http://127.0.0.1:18123/health
 For the existing image-based HomeDocker installation (RC.5 or a later verified, schema-1-compatible beta), use the exact stable release commit as REF, not a branch. The same command activates stable or rolls a later compatible beta back to stable:
 
 ```bash
-REF=<exact-v0.5.0-release-commit>
+REF=REPLACE_WITH_EXACT_RELEASE_COMMIT_SHA
 curl -fsSL "https://raw.githubusercontent.com/olivergiangvu/homedocker-metadata-bridge/$REF/scripts/deploy_stable_homedocker.sh" | sudo bash -s -- "$REF"
 ```
 
