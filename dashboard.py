@@ -284,6 +284,7 @@ def snapshot(b):
             "requests":requests,"latency_bucket_upper_ms":BUCKETS,
             "cache":{"raw":raw,"search":search,"final":final,"raw_flights":flights,"search_active":search_active,"final_active":final_active},
             "ratings":{"enabled":enabled,"min_votes":b["EPISODE_RATINGS_MIN_VOTES"],**ratings},
+            "identity":b["identity_status"]() if "identity_status" in b else {"enabled":False,"mode":"disabled"},
             "refresh":refresh_view(b,now),"enrichment":enrich,"events":events,"system":system(b["EPISODE_RATINGS_PATH"]),
             "configuration":{"catalog_passthrough":b["CATALOG_PASSTHROUGH_ENABLED"],"chinese_english":b["CHINESE_CATALOG_ENGLISH_META_ENABLED"],
                 "chinese_year":b["CHINESE_CATALOG_TITLE_YEAR_ENABLED"],"final_cache":b["FINAL_CACHE_ENABLED"],"ratings":enabled,
@@ -340,6 +341,14 @@ def handler(bridge):
                 self.send_header("Content-Length","0")
                 self.end_headers()
                 return
+            if path=="/ui/api/config":
+                store=bridge.get("RUNTIME_STORE")
+                if store is None:
+                    return self.send(503,b'{"error":"Runtime configuration unavailable"}',"application/json")
+                try:
+                    return self.send(200,json.dumps(store.view(),separators=(",",":")).encode(),"application/json")
+                except (OSError,ValueError):
+                    return self.send(503,b'{"error":"Runtime configuration unavailable"}',"application/json")
             if path=="/ui/api/sources":
                 store=bridge.get("SOURCE_STORE")
                 if store is None:
@@ -362,7 +371,8 @@ def handler(bridge):
                 return self.send(200,body,kind)
             self.send(404,b"Not found","text/plain")
         def do_POST(self):
-            if urlsplit(self.path).path!="/ui/api/sources":
+            path=urlsplit(self.path).path
+            if path not in ("/ui/api/sources","/ui/api/config"):
                 return self.send_error(501)
             def reply(code,obj):
                 return self.send(code,json.dumps(obj,separators=(",",":")).encode(),"application/json")
@@ -371,10 +381,13 @@ def handler(bridge):
             # Mutations only from a trusted loopback browser origin (SSH tunnel).
             # LAN Homer proxy remains read-only. No cookie or ambient auth.
             if self.headers.get("Origin") not in ("http://127.0.0.1:18124","http://localhost:18124"):
-                return reply(403,{"error":"Use the SSH tunnel for source changes"})
+                return reply(403,{"error":"Use the SSH tunnel for configuration changes"})
             store=bridge.get("SOURCE_STORE")
             if store is None or not store.authorized(self.headers.get("Authorization")):
                 return reply(401,{"error":"Admin token required"})
+            if path=="/ui/api/config":
+                store=bridge.get("RUNTIME_STORE")
+                if store is None: return reply(503,{"error":"Runtime configuration unavailable"})
             if self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/json":
                 return reply(400,{"error":"JSON body required"})
             try:
@@ -404,7 +417,7 @@ def handler(bridge):
             except source_config.ConfigError as exc:
                 return reply(400,{"error":str(exc)})
             except (OSError,ValueError,TypeError):
-                return reply(400,{"error":"Source change rejected"})
+                return reply(400,{"error":"Configuration change rejected"})
     return ConsoleHandler
 
 

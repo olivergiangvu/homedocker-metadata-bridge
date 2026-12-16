@@ -24,7 +24,7 @@ jobs:
           python-version: '3.12'
       - name: Verify frozen rating and maintenance core
         run: |
-          test "$(git hash-object episode_ratings.py)" = fdbf337c9612804951b7c5f45aa0b4b559db53b5
+          test "$(git hash-object episode_ratings.py)" = 1628d89b4e5e22639eef39c8ed1e42f639996a89
           test "$(git hash-object imdb_index_builder.py)" = d313cb3d116f418f92e5c345f752297cd0fd019a
           test "$(git hash-object refresh_scheduler.py)" = 4842b27b1a704f154eb8abc3124d4a2cb28047a3
           test "$(git hash-object imdb_native.cpp)" = d6ace29cd88fc9aa3395ab6b2956bbc5568102e5
@@ -32,8 +32,56 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t hashes < <(sed -n "/^done <<'HASHES'$/,/^HASHES$/{ /^done /d; /^HASHES$/d; p; }" scripts/deploy_v102_homedocker.sh)
-          test "${#hashes[@]}" -eq 13
+          helper=scripts/deploy_v103_homedocker.sh
+          count=13
+          if grep -Fxq 'VERSION = "1.1.0"' bridge.py; then
+            helper=scripts/deploy_v110_homedocker.sh
+            count=23
+            bash -n "$helper"
+            test "$(git hash-object provider_ratings.py)" = d07488cb916c7508a8538a4743338094b0b570b7
+            test "$(git hash-object runtime_config.py)" = 9fe53a696cbd4471066cb503b55d115aca483be5
+            test "$(git hash-object dashboard.py)" = 37c3ff86d6614b2bb9bbdab34a81e491fdc32c52
+            test "$(git hash-object source_config.py)" = 5bc489dfa08d9d6483c33d2d1090859cec982921
+            test "$(git hash-object web/app.js)" = 1f548594acbc7261ff2d709a9e8d93c4a455e336
+            test "$(git hash-object web/style.css)" = a4efaafd04561b605ad5228d8954408edc51782e
+          elif grep -Fxq 'VERSION = "1.1.0"' bridge.py; then
+            helper=scripts/deploy_v110_stable_homedocker.sh
+            count=23
+            bash -n "$helper"
+            test "$(git hash-object provider_ratings.py)" = d07488cb916c7508a8538a4743338094b0b570b7
+            test "$(git hash-object runtime_config.py)" = 9fe53a696cbd4471066cb503b55d115aca483be5
+            test "$(git hash-object dashboard.py)" = 37c3ff86d6614b2bb9bbdab34a81e491fdc32c52
+            test "$(git hash-object source_config.py)" = 5bc489dfa08d9d6483c33d2d1090859cec982921
+            test "$(git hash-object web/app.js)" = 1f548594acbc7261ff2d709a9e8d93c4a455e336
+            test "$(git hash-object web/style.css)" = a4efaafd04561b605ad5228d8954408edc51782e
+          elif [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-ui ]]; then
+            helper=scripts/deploy_ui_beta_homedocker.sh
+            count=23
+            bash -n "$helper"
+            test "$(git hash-object provider_ratings.py)" = d07488cb916c7508a8538a4743338094b0b570b7
+            test "$(git hash-object runtime_config.py)" = 9fe53a696cbd4471066cb503b55d115aca483be5
+            test "$(git hash-object dashboard.py)" = 37c3ff86d6614b2bb9bbdab34a81e491fdc32c52
+            test "$(git hash-object source_config.py)" = 5bc489dfa08d9d6483c33d2d1090859cec982921
+          elif [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-config ]]; then
+            helper=scripts/deploy_config_beta_homedocker.sh
+            count=23
+            bash -n "$helper"
+            test "$(git hash-object provider_ratings.py)" = d07488cb916c7508a8538a4743338094b0b570b7
+            test "$(git hash-object source_config.py)" = 5bc489dfa08d9d6483c33d2d1090859cec982921
+          elif [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-on-demand ]]; then
+            test "$(git hash-object scripts/deploy_v103_homedocker.sh)" = 9782b385a3038ad3d63813842fccc2d0b5c147c4
+            helper=scripts/deploy_provider_beta_homedocker.sh
+            count=22
+            bash -n "$helper"
+          elif [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-beta2 || "$GITHUB_REF" == refs/heads/beta/v1.1.0-beta3 ]]; then
+            # Keep the historical helper immutable; qualify the separate beta manifest.
+            test "$(git hash-object scripts/deploy_v103_homedocker.sh)" = 9782b385a3038ad3d63813842fccc2d0b5c147c4
+            helper=scripts/qualify_beta2_homedocker.sh
+            count=21
+            bash -n "$helper"
+          fi
+          mapfile -t hashes < <(sed -n "/^done <<'HASHES'$/,/^HASHES$/{ /^done /d; /^HASHES$/d; p; }" "$helper")
+          test "${#hashes[@]}" -eq "$count"
           for entry in "${hashes[@]}"; do
             read -r expected file <<< "$entry"
             actual="$(git hash-object "$file")"
@@ -42,8 +90,19 @@ jobs:
               exit 1
             fi
           done
+      - name: Verify Beta 3A detached kernel
+        if: github.ref == 'refs/heads/beta/v1.1.0-beta3'
+        run: |
+          test "$(git hash-object identity_review.py)" = 8cc532364b236cb1cf37324d8735670af6ea6838
+          test "$(git hash-object identity_apply.py)" = 3c935b8b41e9f2d83380eb1f2ea205f78d9399c2
+          test "$(git hash-object identity_auto.py)" = afb5e35d2b874cf5db4dcb2d3886f1d4296e7187
+          python -m py_compile identity_apply.py identity_review.py identity_auto.py
       - name: Compile Python sources
-        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py source_config.py scripts tests
+        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py source_config.py identity_shadow.py identity_worker.py identity_snapshot.py identity_runtime.py scripts tests
+      - name: Compile on-demand resolver
+        run: |
+          if test -f provider_ratings.py; then python -m py_compile provider_ratings.py; fi
+          if test -f runtime_config.py; then python -m py_compile runtime_config.py; fi
       - name: Compile native refresh helper and run offline tests
         run: |
           g++ -std=c++17 -O3 -Wall -Wextra imdb_native.cpp -o /tmp/imdb-native -lsqlite3 -lz
@@ -52,6 +111,7 @@ jobs:
         run: |
           node --check web/app.js
           node tests/test_theme.js
+          if test -f tests/test_config_ui.js; then node tests/test_config_ui.js; fi
       - name: Validate production deployment helper syntax
         run: bash -n scripts/deploy_movie_logo_homedocker.sh
       - name: Validate Catalog staged deployment helper syntax
@@ -61,7 +121,7 @@ jobs:
       - name: Validate Collection source hotfix rollback helper syntax
         run: bash -n scripts/deploy_collection_rebind_homedocker.sh
       - name: Validate beta deployment and refresh helpers
-        run: bash -n scripts/deploy_beta_homedocker.sh && bash -n scripts/install_imdb_refresh_homedocker.sh && bash -n scripts/deploy_stable_homedocker.sh && bash -n scripts/deploy_v1_homedocker.sh && bash -n scripts/deploy_v101_homedocker.sh && bash -n scripts/deploy_v102_homedocker.sh
+        run: bash -n scripts/deploy_beta_homedocker.sh && bash -n scripts/install_imdb_refresh_homedocker.sh && bash -n scripts/deploy_stable_homedocker.sh && bash -n scripts/deploy_v1_homedocker.sh && bash -n scripts/deploy_v101_homedocker.sh && bash -n scripts/deploy_v102_homedocker.sh && bash -n scripts/deploy_v103_homedocker.sh
       - name: Build self-contained image (no runtime test container)
         run: docker build -t homedocker-metadata-bridge:ci .
       - name: Validate Docker Compose (no real credentials)

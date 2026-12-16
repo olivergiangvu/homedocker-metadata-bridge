@@ -26,6 +26,13 @@ import episode_ratings
 import refresh_scheduler
 import dashboard
 import source_config
+import runtime_config
+
+# Only the actual service entry point may initialize persistent state.
+RUNTIME_STORE = None
+if __name__ == "__main__":
+    RUNTIME_STORE = runtime_config.Store(Path(os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")).parent, os.environ)
+    runtime_config.apply_environment(RUNTIME_STORE.startup_values(), os.environ)
 
 LOG = logging.getLogger("metadata-bridge")
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -35,7 +42,10 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
-VERSION = "1.0.2"
+VERSION = "1.1.0"
+PROVIDER_RATINGS_ENABLED = os.getenv("PROVIDER_RATINGS_ENABLED", "0") == "1"
+TRAKT_CLIENT_ID = os.getenv("TRAKT_CLIENT_ID", "").strip()
+TMDB_API_KEY = os.getenv("TMDB_API_KEY", "").strip()
 REFRESH_ENABLED = os.getenv("IMDB_REFRESH_ENABLED", "1").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_ENABLED = os.getenv("EPISODE_RATINGS_ENABLED", "0").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_PATH = os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")
@@ -51,9 +61,12 @@ CATALOG_ENRICH_LIMIT = max(0, min(24, int(os.getenv("CATALOG_ENRICH_LIMIT", "12"
 CATALOG_ENRICH_WORKERS = max(1, min(6, int(os.getenv("CATALOG_ENRICH_WORKERS", "4"))))
 # Payload budgets, not process RSS limits. No preload or new worker threads.
 RAW_CACHE_BYTES = 12 * 1024 * 1024
-FINAL_CACHE_BYTES = 8 * 1024 * 1024
+IDENTITY_SHADOW_ENABLED = os.getenv("IDENTITY_SHADOW_ENABLED", "0") == "1" and EPISODE_RATINGS_ENABLED and EPISODE_RATINGS_MIN_VOTES >= 20
+# Reserve 1.5 MiB from the final layer only when the shadow feature is on.
+FINAL_CACHE_BYTES = (8 * 1024 * 1024) - (1536 * 1024 if IDENTITY_SHADOW_ENABLED else 0)
 FINAL_CACHE_TTL = 300
-FINAL_CACHE_MAX_ENTRY = 1024 * 1024
+# Admit large safe series responses within the unchanged total LRU budget.
+FINAL_CACHE_MAX_ENTRY = 2 * 1024 * 1024
 FINAL_CACHE_ENABLED = os.getenv("FINAL_CACHE_ENABLED", "1").lower() in ("1", "true", "yes")
 MAX_BODY = 4 * 1024 * 1024
 USER_AGENT = "HomeDockerMetadataBridge/0.1"
@@ -73,6 +86,8 @@ def validated_base(manifest_url):
 BASES = {"sh": validated_base(SH), "tvdb": validated_base(SH2)}
 SOURCE_STORE = None
 SOURCE_RESTART_ENABLED = False
+IDENTITY_RUNTIME = None
+IDENTITY_SOURCE_REVISION = None
 
 
 class Cache:
@@ -1277,17 +1292,18 @@ def search(media_type, value):
     return canonical_search_entries(interleaved, media_type)
 
 
-def enrich_series_detail(meta, media_id):
-    """Rating enrichment is detail-only; never call from search/catalog assembly."""
-    if not EPISODE_RATINGS_ENABLED or not isinstance(meta, dict) or is_sh_anime_series(meta, media_id):
+def enrich_series_detail(meta, media_id, *, anime_route=False):
+    """Rating enrichment is detail-only, independent of anime metadata mixing."""
+    if not EPISODE_RATINGS_ENABLED or not isinstance(meta, dict):
         return
+    anime = anime_route or is_sh_anime_series(meta, media_id)
     imdb_id = ids_of(meta).get("imdb")
     if not imdb_id:
         return
     # A caller's explicit IMDb series id must agree with the verified meta.
     if re.fullmatch(r"tt[0-9]+", media_id) and media_id != imdb_id:
         return
-    stats = episode_ratings.enrich(meta, imdb_id, EPISODE_RATINGS_PATH, EPISODE_RATINGS_MIN_VOTES)
+    stats = episode_ratings.enrich(meta, imdb_id, EPISODE_RATINGS_PATH, EPISODE_RATINGS_MIN_VOTES, anime=anime)
     dashboard.observe_enrichment(ratings_added=stats["added"], ratings_native=stats["native"],
         ratings_rejected=sum(v for k,v in stats.items() if k not in ("added","native","index_unavailable")),
         index_unavailable=stats["index_unavailable"])
@@ -1296,6 +1312,27 @@ def enrich_series_detail(meta, media_id):
              if k not in ("added", "native", "index_unavailable")), stats["index_unavailable"])
     if stats["index_unavailable"]:
         trace_dependency(None)
+    if PROVIDER_RATINGS_ENABLED and not stats["index_unavailable"] and re.fullmatch(r"tt[0-9]+", media_id) and meta.get("id") == imdb_id:
+        try:
+            import provider_ratings
+            outcome = {}
+            added = provider_ratings.enrich(meta, imdb_id, EPISODE_RATINGS_PATH,
+                EPISODE_RATINGS_MIN_VOTES, trakt_key=TRAKT_CLIENT_ID, tmdb_key=TMDB_API_KEY,
+                outcome=outcome)
+            if outcome.get("retry"):
+                trace = getattr(DETAIL_TRACE, "value", None)
+                if trace is not None:
+                    trace["deadline"] = min(trace["deadline"], time.monotonic() + outcome.get("retry_ttl", 5))
+            LOG.info("Provider resolver result=%s retry=%s additions=%d",
+                outcome.get("reason", "unknown"), bool(outcome.get("retry")), sum(added.values()))
+            if added:
+                dashboard.observe_enrichment(ratings_added=sum(added.values()))
+                LOG.info("Provider rating additions imdb=%d trakt=%d tmdb=%d", added["imdb"], added["trakt"], added["tmdb"])
+        except Exception:
+            LOG.warning("Provider ratings unavailable; preserving local metadata")
+            trace = getattr(DETAIL_TRACE, "value", None)
+            if trace is not None:
+                trace["deadline"] = min(trace["deadline"], time.monotonic() + 5)
 
 
 FINAL_FLIGHTS = {}
@@ -1342,6 +1379,28 @@ def safe_final_payload(payload):
     return isinstance(videos, list) and not any(isinstance(v, dict) and v.get("streams") for v in videos)
 
 
+def identity_generation():
+    return (IDENTITY_SOURCE_REVISION, file_generation(OVERRIDES_FILE),
+            file_generation(EPISODE_RATINGS_PATH), time.strftime("%Y-%m-%d", time.gmtime()))
+
+
+def identity_status():
+    if IDENTITY_RUNTIME is None:
+        return {"enabled": False, "mode": "disabled", "trakt_enabled": False, "ratings_applied": 0}
+    return IDENTITY_RUNTIME.snapshot()
+
+
+def offer_identity_shadow(media_id, payload, key, ttl):
+    if IDENTITY_RUNTIME is None or not re.fullmatch(r"tt[0-9]+", media_id):
+        return
+    try:
+        IDENTITY_RUNTIME.submit(media_id, payload.get("meta"),
+                                (IDENTITY_SOURCE_REVISION, *key[-3:]), ttl)
+    except Exception:
+        # Shadow diagnostics must never break a metadata response.
+        return
+
+
 def compute_final(media_id, key):
     trace = {"failed": False, "deadline": float("inf"), "count": 0}
     previous = getattr(DETAIL_TRACE, "value", None)
@@ -1354,6 +1413,8 @@ def compute_final(media_id, key):
                 and len(body) <= FINAL_CACHE_MAX_ENTRY and safe_final_payload(payload)
                 and key == final_key(media_id)):
             FINAL_CACHE.put(key, None, ttl, body=body)
+            if IDENTITY_RUNTIME is not None:
+                offer_identity_shadow(media_id, payload, key, ttl)
         return status, body
     finally:
         DETAIL_TRACE.value = previous
@@ -1452,6 +1513,10 @@ class Handler(BaseHTTPRequestHandler):
                 path = "meta/{}/{}.json".format(
                     urllib.parse.quote(media_type, safe=""), urllib.parse.quote(media_id, safe=":-_."))
                 payload = request_json("sh", path)
+                if media_type == "anime" and isinstance(payload, dict):
+                    # Never mutate the cached raw SH response or mix TVDB episodes.
+                    payload = copy.deepcopy(payload)
+                    enrich_series_detail(payload.get("meta"), media_id, anime_route=True)
                 if media_type == "movie" and payload:
                     payload = enrich_movie_logo(payload, media_id)
                 if media_type == "collection" and payload and CATALOG_PASSTHROUGH_ENABLED:
@@ -1491,7 +1556,7 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
 def main():
     # Runtime reads SQLite; the optional scheduler writes only to the data volume.
-    global SOURCE_STORE, BASES, SOURCE_RESTART_ENABLED
+    global SOURCE_STORE, BASES, SOURCE_RESTART_ENABLED, IDENTITY_RUNTIME, IDENTITY_SOURCE_REVISION
     SOURCE_STORE = source_config.Store(Path(EPISODE_RATINGS_PATH).parent, SH, SH2)
     SOURCE_STORE.initialize_admin()
     SOURCE_STORE.activate_pending()
@@ -1507,11 +1572,28 @@ def main():
         request_json("tvdb", "manifest.json")
     LOG.info("Ready host=%s port=%s, SH watch_state untouched", HOST, PORT)
     server = BridgeHTTPServer((HOST, PORT), Handler)
+    if RUNTIME_STORE is not None:
+        RUNTIME_STORE.commit_startup()
     SOURCE_RESTART_ENABLED = True
+    if IDENTITY_SHADOW_ENABLED and FINAL_CACHE_ENABLED:
+        try:
+            import identity_runtime
+            from identity_snapshot import read_local_rows
+            IDENTITY_SOURCE_REVISION = source_config.fingerprint(SOURCE_STORE.active)
+            IDENTITY_RUNTIME = identity_runtime.RuntimeShadow(identity_generation,
+                lambda sid: read_local_rows(EPISODE_RATINGS_PATH, sid), EPISODE_RATINGS_MIN_VOTES)
+            IDENTITY_RUNTIME.start()
+        except Exception:
+            IDENTITY_RUNTIME = None
+            LOG.warning("Identity shadow unavailable; metadata remains unchanged")
     dashboard.start(globals())
     if EPISODE_RATINGS_ENABLED and REFRESH_ENABLED:
         refresh_scheduler.start(EPISODE_RATINGS_PATH)
-    server.serve_forever(poll_interval=0.5)
+    try:
+        server.serve_forever(poll_interval=0.5)
+    finally:
+        if IDENTITY_RUNTIME is not None:
+            IDENTITY_RUNTIME.close(2)
 
 
 if __name__ == "__main__":

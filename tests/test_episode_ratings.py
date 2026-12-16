@@ -525,3 +525,90 @@ class UniversalGenericRatingTests(unittest.TestCase):
         with sqlite3.connect(self.path) as db:
             db.execute("UPDATE episodes SET year=NULL")
         self.assertEqual(self.enrich(self.video())["added"],0)
+
+
+class AnimeLocalizedRatingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "anime.sqlite"
+        self.sid = "tt43691353"
+        with sqlite3.connect(self.path) as db:
+            db.execute("PRAGMA user_version=1")
+            db.execute("CREATE TABLE episodes (episode_id TEXT PRIMARY KEY,parent_id TEXT,season INTEGER,episode INTEGER,title TEXT,original_title TEXT,year INTEGER,rating REAL,votes INTEGER)")
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt49029305",self.sid,1,9,"Girudo no Nakamatachi","Girudo no Nakamatachi",2026,9.3,1285))
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt49029274",self.sid,1,12,"Satisufai","Satisufai",2026,8.3,283))
+
+    def video(self, **kw):
+        return dict({"id":self.sid+":1:9","season":1,"episode":9,
+                     "title":"Comrades in the Guild","released":"2026-11-27",
+                     "rating":"0","watchState":{"progress":180},"thumbnail":"unchanged"}, **kw)
+
+    def enrich(self, *videos, anime=True):
+        return er.enrich({"videos":list(videos)},self.sid,self.path,today=TODAY,anime=anime)
+
+    def test_localized_alias_and_only_rating_fields_change(self):
+        for anime in (True,False):
+            v=self.video()
+            before=copy.deepcopy(v)
+            self.assertEqual(self.enrich(v,anime=anime)["added"],1)
+            self.assertEqual(v,dict(before,rating=9.3,ratingSource="imdb"))
+
+    def test_alias_evidence_required(self):
+        for kw in ({"title":"Another title"},{"title":"Episode 9"},{"id":"kitsu:123:9"},
+                   {"id":self.sid+":2:9"},{"season":2},{"episode":8},
+                   {"released":"2025-11-27"},{"released":"2027-01-01"},
+                   {"released":""},{"available":False},{"ids":{"imdb":"tt9999999"}}):
+            with self.subTest(kw=kw):
+                v=self.video(**kw)
+                before=copy.deepcopy(v)
+                self.assertEqual(self.enrich(v)["added"],0)
+                self.assertEqual(v,before)
+
+    def test_explicit_id_and_exact_title_paths(self):
+        self.assertEqual(self.enrich(self.video(id="kitsu:123:9",ids={"imdb":"tt49029305"}))["added"],1)
+        self.assertEqual(self.enrich(self.video(title="Girudo no Nakamatachi"))["added"],1)
+        self.assertEqual(self.enrich(self.video(id="kitsu:123:9",title="Girudo no Nakamatachi"))["added"],0)
+
+    def test_unreleased_and_native_preserved(self):
+        future=self.video(id=self.sid+":1:12",episode=12,title="Satisfy",released="2026-12-18")
+        self.assertEqual(self.enrich(future)["unreleased"],1)
+        self.assertEqual(future["rating"],"0")
+        native=self.video(rating=7.5,ratingSource="tmdb")
+        self.assertEqual(self.enrich(native)["native"],1)
+        self.assertEqual((native["rating"],native["ratingSource"]),(7.5,"tmdb"))
+
+    def test_changed_imdb_identity_and_votes(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET votes=19 WHERE episode=9")
+        self.assertEqual(self.enrich(self.video())["no_qualified_rating"],1)
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET votes=20,episode_id='tt9999999' WHERE episode=9")
+        self.assertEqual(self.enrich(self.video())["added"],0)
+
+    def test_ambiguous_and_duplicate_slots(self):
+        self.assertEqual(self.enrich(self.video(),self.video())["invalid_or_duplicate_pair"],2)
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt9999999",self.sid,1,9,"Other",None,2026,None,None))
+        self.assertEqual(self.enrich(self.video())["missing_or_ambiguous_pair"],1)
+
+    def test_no_generic_anime_numbering_fallback(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET title='Episode #1.9', original_title='Episode #1.9' WHERE episode=9")
+        self.assertEqual(self.enrich(self.video(title="Episode 9"))["added"],0)
+        self.assertEqual(self.enrich(self.video(title="Episode 9"),anime=False)["added"],1)
+
+    def test_registry_applies_all_reviewed_slots(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM episodes")
+            for (sid,season,episode,eid,year),(_,original) in er.LOCALIZED_TITLE_ALIASES.items():
+                db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                           (eid,sid,season,episode,original,original,year,8.0,20))
+        videos=[self.video(id=f"{sid}:{season}:{episode}",season=season,episode=episode,
+                           title=english,released="2026-10-02")
+                for (sid,season,episode,eid,year),(english,_) in er.LOCALIZED_TITLE_ALIASES.items()]
+        self.assertEqual(len(videos),12)
+        self.assertEqual(self.enrich(*videos)["added"],12)

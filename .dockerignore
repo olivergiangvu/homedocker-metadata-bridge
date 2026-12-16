@@ -9,3 +9,9 @@
 !web/
 !web/**
 !source_config.py
+!identity_shadow.py
+!identity_worker.py
+!identity_snapshot.py
+!identity_runtime.py
+!provider_ratings.py
+!runtime_config.py

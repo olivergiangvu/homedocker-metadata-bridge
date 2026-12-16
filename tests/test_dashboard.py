@@ -65,7 +65,7 @@ class DashboardTests(unittest.TestCase):
             with self.get("/ui/api/status") as response:
                 raw=response.read()
         data=json.loads(raw)
-        self.assertEqual(data["version"],"1.0.2")
+        self.assertEqual(data["version"],"1.1.0")
         self.assertEqual(data["configuration"]["watch_state_owner"],"SH")
         self.assertEqual(set(data["cache"]).intersection(("raw","search","final")),{"raw","search","final"})
         self.assertNotIn(b"SECRET_SH",raw)
@@ -131,6 +131,32 @@ class DashboardTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(timeout=2)
+
+    def test_runtime_config_route_masked_and_authenticated(self):
+        import runtime_config
+        import source_config
+        with tempfile.TemporaryDirectory() as tmp:
+            store=runtime_config.Store(tmp,{"EPISODE_RATINGS_ENABLED":"1","PROVIDER_RATINGS_ENABLED":"1","TRAKT_CLIENT_ID":"secret-key-for-test"})
+            auth=source_config.Store(tmp,"http://127.0.0.1:9/a/manifest.json","http://127.0.0.1:9/b/manifest.json")
+            auth.initialize_admin()
+            with patch.object(self.bridge,"RUNTIME_STORE",store), patch.object(self.bridge,"SOURCE_STORE",auth):
+                with self.get("/ui/api/config") as res:
+                    raw=res.read()
+                self.assertNotIn(b"secret-key-for-test",raw)
+                v=json.loads(raw)
+                payload=json.dumps({"action":"save","revision":v["revision"],"values":{"CACHE_ITEMS":64}}).encode()
+                headers={"Host":"127.0.0.1:18124","Origin":"http://127.0.0.1:18124","Content-Type":"application/json"}
+                def request(h):
+                    return urllib.request.urlopen(urllib.request.Request(self.url+"/ui/api/config",data=payload,headers=h),timeout=3)
+                with self.assertRaises(urllib.error.HTTPError) as ex: request(headers)
+                self.assertEqual(ex.exception.code,401)
+                headers["Authorization"]="Bearer "+auth.token_path.read_text().strip()
+                with self.assertRaises(urllib.error.HTTPError) as ex: request({**headers,"Origin":"http://foreign.example"})
+                self.assertEqual(ex.exception.code,403)
+                with request(headers) as res: saved=json.load(res)
+                self.assertTrue(saved["pending_restart"])
+                self.assertEqual(saved["draft"]["CACHE_ITEMS"],64)
+                self.assertEqual(saved["active"]["CACHE_ITEMS"],128)
 
     def test_request_metrics_use_fixed_route_classes(self):
         self.assertEqual(d.request_kind("/meta/series/SECRET.json"),"series")

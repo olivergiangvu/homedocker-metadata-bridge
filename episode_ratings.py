@@ -17,6 +17,27 @@ MAX_SERIES_ROWS = 20000
 # Verified pair-specific alias; never apply to other series or episode IDs.
 TITLE_ALIASES = {("tt0141842", 1, 1, "tt0705282", 1999): ("the sopranos", "pilot")}
 
+# Reviewed localized titles, keyed by parent, slot, episode tconst and year.
+# Evidence: IMDb episode list + Crunchyroll English episode guide (2026-12-16).
+# See docs/rating-identity.md. No scores or votes are embedded.
+LOCALIZED_TITLE_ALIASES = {
+    ("tt43691353", 1, i, eid, 2026): (english, original)
+    for i, (eid, english, original) in enumerate((
+        ("tt46060921", "Legendary Class", "Legendary Tenshoku"),
+        ("tt47663851", "First Step Towards Being a Blacksmith", "Kajishokunin no Dai Ippo"),
+        ("tt48502716", "Second Class", "Dai 2 Shokugyou"),
+        ("tt48502717", "Item Crafting Face-Off", "Item Seisaku Taiketsu"),
+        ("tt48502718", "Family's Trust", "Kazoku no Shinyou"),
+        ("tt49025864", "First Boss Raid", "Hatsu no Bosu Reido"),
+        ("tt49029396", "Pagma's Sword Dance", "Faguma no Kenbu"),
+        ("tt49018544", "Yatan's High Priest", "Yatan no Saishichou"),
+        ("tt49029305", "Comrades in the Guild", "Girudo no Nakamatachi"),
+        ("tt49112622", "Perfect Metal", "Kanpeki na Kinzoku"),
+        ("tt49018626", "Cursed Pope", "Norowareta Kyoukou"),
+        ("tt49029274", "Satisfy", "Satisufai"),
+    ), 1)
+}
+
 
 # Reviewed generic-title mapping: Doctor X: Mafia in White (2026).
 # The local index and independent episode guide agree on all 12 aired slots.
@@ -150,7 +171,7 @@ def status(path):
         return {"status": "unavailable"}
 
 
-def enrich(meta, series_id, path, min_votes=20, today=None):
+def enrich(meta, series_id, path, min_votes=20, today=None, *, anime=False):
     """Return counters. Attribute only ratings added by this IMDb lookup."""
     stats = Counter()
     if not isinstance(meta, dict) or not isinstance(series_id, str) or not IMDB_ID.fullmatch(series_id):
@@ -226,8 +247,20 @@ def enrich(meta, series_id, path, min_votes=20, today=None):
                 known = (title_key(row["title"]), title_key(row["original_title"]))
                 alias = TITLE_ALIASES.get((series_id, *p, row["episode_id"], row["year"]))
                 alias_ok = bool(alias and key == alias[0] and alias[1] in known)
-                generic_ok = verified_generic_episode(series_id, p, v, released, row)
-                if not generic_ok and (not key or row["year"] is None or (key not in known and not alias_ok)):
+                composite_ok = v.get("id") == f"{series_id}:{p[0]}:{p[1]}"
+                localized = LOCALIZED_TITLE_ALIASES.get((series_id, *p, row["episode_id"], row["year"]))
+                localized_ok = bool(composite_ok and localized and key
+                                    and key == title_key(localized[0])
+                                    and title_key(localized[1]) in known)
+                # Anime numbering may be absolute, split-cour or franchise-specific.
+                # Without an explicit episode tconst, require the exact composite
+                # and a real title/verified alias; never use generic-number-only
+                # evidence for anime. Regular series keep the v1.0.2 behavior.
+                generic_ok = not anime and verified_generic_episode(series_id, p, v, released, row)
+                if anime and not composite_ok:
+                    stats["unverified_anime_composite"] += 1
+                    continue
+                if not generic_ok and (not key or row["year"] is None or (key not in known and not alias_ok and not localized_ok)):
                     stats["unverified_title_year"] += 1
                     continue
             if not valid_rating(row["rating"]) or row["votes"] is None or row["votes"] < min_votes:
