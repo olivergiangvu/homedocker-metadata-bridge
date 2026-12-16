@@ -299,6 +299,7 @@ def run():
         ts=api.get("trakt",f"/shows/{tid}/seasons?extended=full")
         ms=api.get("tmdb",f"/tv/{mid}?language=en-US").get("seasons",[])
         tmseasons=group(ms,lambda x:num(x.get("id")))
+        tmnumbers=group(ms,lambda x:num(x.get("season_number")))
         trseasons=group(ts,lambda x:num(x.get("number")))
         tr=[];tm=[];fetched=set()
         for s in selected:
@@ -311,6 +312,12 @@ def run():
                 raise ValueError("invalid Trakt season")
             tr.extend(rows)
             mr=unique(tmseasons,num(ids(sr).get("tmdb")))
+            if not mr:
+                # Number is a fetch hint only, never evidence. Exact episode ID
+                # join and verified parent still required below.
+                mr=unique(tmnumbers,s)
+                if mr:
+                    print(label,"TMDB same-number fetch hint",s,flush=True)
             n=mr.get("season_number") if mr else None
             if not num(n):
                 print(label,"no TMDB season ID crosswalk",s,flush=True)
