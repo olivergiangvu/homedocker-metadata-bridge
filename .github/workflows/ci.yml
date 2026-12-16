@@ -56,7 +56,8 @@ jobs:
         run: |
           test "$(git hash-object identity_review.py)" = 8cc532364b236cb1cf37324d8735670af6ea6838
           test "$(git hash-object identity_apply.py)" = 3c935b8b41e9f2d83380eb1f2ea205f78d9399c2
-          python -m py_compile identity_apply.py identity_review.py
+          test "$(git hash-object identity_auto.py)" = afb5e35d2b874cf5db4dcb2d3886f1d4296e7187
+          python -m py_compile identity_apply.py identity_review.py identity_auto.py
       - name: Compile Python sources
         run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py source_config.py identity_shadow.py identity_worker.py identity_snapshot.py identity_runtime.py scripts tests
       - name: Compile native refresh helper and run offline tests
