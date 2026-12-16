@@ -3,7 +3,7 @@
 ## 1.0.2 — Universal episode rating candidate (unreleased)
 
 - Generalize generic episode matching across series and localized numbering formats using matching IMDb parent/composite IDs, unique season/episode slots and matching release year. Preserve the stricter existing Doctor X evidence, explicit episode ID and native rating paths; reject conflicting or ambiguous identities.
-- Default minimum IMDb votes is now 1; explicit deployment overrides remain respected. No index schema, refresh scheduler, network, catalog/search or Watch State change. Existing IMDb snapshot is reused.
+- Retain the owner-approved minimum IMDb votes default of 20; explicit deployment overrides remain respected. No index schema, refresh scheduler, network, catalog/search or Watch State change. Existing IMDb snapshot is reused.
 - Add regression fixtures and bounded live generic-title coverage audit. Stable promotion requires successful CI and live acceptance; no claim of universal coverage when upstream IDs, year or episode ordering cannot be verified.
 
 ## 1.0.0 — First Major Stable (2026-12-16)
