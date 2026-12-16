@@ -28,6 +28,20 @@ jobs:
           test "$(git hash-object imdb_index_builder.py)" = d313cb3d116f418f92e5c345f752297cd0fd019a
           test "$(git hash-object refresh_scheduler.py)" = 4842b27b1a704f154eb8abc3124d4a2cb28047a3
           test "$(git hash-object imdb_native.cpp)" = d6ace29cd88fc9aa3395ab6b2956bbc5568102e5
+      - name: Verify pinned deployment runtime hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t hashes < <(sed -n "/^done <<'HASHES'$/,/^HASHES$/{ /^done /d; /^HASHES$/d; p; }" scripts/deploy_v102_homedocker.sh)
+          test "${#hashes[@]}" -eq 13
+          for entry in "${hashes[@]}"; do
+            read -r expected file <<< "$entry"
+            actual="$(git hash-object "$file")"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "Deployment checksum mismatch: $file"
+              exit 1
+            fi
+          done
       - name: Compile Python sources
         run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py source_config.py scripts tests
       - name: Compile native refresh helper and run offline tests
