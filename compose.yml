@@ -1,6 +1,6 @@
 services:
   metadata-bridge:
-    image: homedocker-metadata-bridge:0.5.0-rc.5
+    image: homedocker-metadata-bridge:0.5.0
     container_name: homedocker-metadata-bridge
     network_mode: host
     user: "65534:65534"
