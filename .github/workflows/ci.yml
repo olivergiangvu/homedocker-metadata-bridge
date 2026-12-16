@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "beta/**"]
+    branches: [main, "beta/**", "release/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -23,11 +23,13 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile Python sources
-        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py scripts tests
+        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py scripts tests
       - name: Compile native refresh helper and run offline tests
         run: |
           g++ -std=c++17 -O3 -Wall -Wextra imdb_native.cpp -o /tmp/imdb-native -lsqlite3 -lz
           IMDB_NATIVE_TEST_BINARY=/tmp/imdb-native python -m unittest discover -s tests -v
+      - name: Validate console JavaScript
+        run: node --check web/app.js
       - name: Validate production deployment helper syntax
         run: bash -n scripts/deploy_movie_logo_homedocker.sh
       - name: Validate Catalog staged deployment helper syntax
