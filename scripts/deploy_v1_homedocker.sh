@@ -73,9 +73,9 @@ d313cb3d116f418f92e5c345f752297cd0fd019a imdb_index_builder.py
 4842b27b1a704f154eb8abc3124d4a2cb28047a3 refresh_scheduler.py
 d6ace29cd88fc9aa3395ab6b2956bbc5568102e5 imdb_native.cpp
 addba9c79151ca0e6ece87a2dcc80933518bcf3e dashboard.py
-a8e89cd654306f6ba835f3167718fa8b5d64babc web/index.html
-a1a70c53e35413155b368963a070a9f9b8643713 web/style.css
-efbb52a4aa88ec7cb668dd498fe04771022c04e4 web/app.js
+97b48d3c690169f723147f1e0edd8d885d9e0012 web/index.html
+ee50d9d47c79a1ca96035b48d474c539c753774b web/style.css
+af2c32044e09a6a1804d87fad1bf6718e86b5262 web/app.js
 ca21ec9a747c27843c3550932e15b6eb1b1b9e1e web/icon.svg
 HASHES
 python3 -B -c 'import pathlib,sys; [compile(p.read_bytes(),str(p),"exec") for p in pathlib.Path(sys.argv[1]).glob("*.py")]' "$WORK/target"
