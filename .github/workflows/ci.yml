@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "beta/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile Python sources
-        run: python -m compileall -q bridge.py scripts tests
+        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py scripts tests
       - name: Run offline unit tests
         run: python -m unittest discover -s tests -v
       - name: Validate production deployment helper syntax
@@ -40,6 +40,7 @@ jobs:
           SH2_MANIFEST_URL: http://127.0.0.1:3232/placeholder-sh2/manifest.json
         run: docker compose -f compose.yml config -q
       - name: Smoke-test BusyBox healthcheck (no private upstreams)
+        if: "!startsWith(github.ref, 'refs/heads/beta/')"
         shell: bash
         run: |
           set -euo pipefail
