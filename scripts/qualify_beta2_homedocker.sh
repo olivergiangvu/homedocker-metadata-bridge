@@ -27,7 +27,7 @@ OLD_ID="$(docker inspect -f '{{.Image}}' "$C")"
 cd "$ROOT"
 compose() { docker compose --project-directory "$ROOT" -p "$PROJECT" -f "$CF" "$@"; }
 blob() { git hash-object "$1"; }
-fetch() { curl -fsSL --retry 2 --max-time 120 "$REPO/$1/$2" -o "$3"; }
+fetch() { curl -fsSL --retry 2 --max-time 120 "$REPO/$1/$2" -o "$3"; chmod 0644 "$3"; }
 health() {
   local version="$1"
   for _ in $(seq 1 45); do
@@ -60,6 +60,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 mkdir -p "$WORK/target/web" "$WORK/target/scripts" "$WORK/old"
+chmod 0755 "$WORK/target" "$WORK/target/web" "$WORK/target/scripts"
 fetch "$BASELINE" bridge.py "$WORK/old/bridge.py"
 fetch "$BASELINE" compose.yml "$WORK/old/compose.yml"
 [[ "$(blob "$WORK/old/bridge.py")" == fb5756578e690a542e6c25511734cb9dcacd0b6b &&
