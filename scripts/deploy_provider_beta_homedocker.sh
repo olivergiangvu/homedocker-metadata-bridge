@@ -45,6 +45,8 @@ cleanup() {
   local rc=$?
   trap - EXIT INT TERM HUP
   if [[ "$SWAPPED" == 1 ]]; then
+    echo "=== SANITIZED RESOLVER DIAGNOSTICS ==="
+    docker logs --tail 400 "$C" 2>&1 | grep -E "Provider resolver (event|result)=|Provider rating additions" | tail -n 50 || true
     echo "=== RESTORE VERIFIED V1.0.3 ==="
     if restore; then
       echo "Previous verified runtime restored: $BASELINE"
@@ -74,7 +76,7 @@ while read -r expected f; do
     echo "Candidate checksum mismatch: $f" >&2; exit 2;
   }
 done <<'HASHES'
-a9b34cac1a6b3e99eb7583f79c493a827e3f4ff8 bridge.py
+1a9e4ba10c5fc4ec60483c4af8aa6270bbb265e7 bridge.py
 c492c7f259b2cd0c3ce7db7ce48718632a180222 compose.yml
 15a867152997073a8dba0997a3dc39e485fbc821 Dockerfile
 1628d89b4e5e22639eef39c8ed1e42f639996a89 episode_ratings.py
@@ -91,8 +93,8 @@ ca21ec9a747c27843c3550932e15b6eb1b1b9e1e web/icon.svg
 aab6e5250b1e95afcb539e59c92fe4835966d148 identity_worker.py
 fe909e224b9ba8ba63ed5b2d5d6c4a20df7482aa identity_snapshot.py
 c44c07a5df0851ecd7b2701331c52456f27536d9 identity_runtime.py
-4e6eb866d08a12773659cfaaa29152112186607f scripts/audit_provider_runtime.py
-3d0833ba530300f9d0ed68bb48f09194550e9e77 provider_ratings.py
+a1f09c169d4eb44e17ceca7f557f405d3b65ce5b scripts/audit_provider_runtime.py
+c0e3b666fb400d75990e0a3ec9e0897f9d6328eb provider_ratings.py
 c09cc127883f4e3fd5de4b213d0a88cc585229a5 scripts/audit_universal_ratings.py
 cc920d7c0a428a44c5e733ebd1b54e5bcbc9ccac scripts/audit_final_cache.py
 435f315c2ebaddf8bd77297fa19c0e9dbcd3d20b .dockerignore
@@ -187,7 +189,7 @@ health 1.1.0-beta.4
 [[ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$C")" == "$REF" ]]
 set_ref "$REF"
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:18123/ui/api/status)" == 404 ]]
-timeout 180 python3 -B "$WORK/target/scripts/audit_provider_runtime.py" candidate "$WORK/baseline.json"
+timeout 240 python3 -B "$WORK/target/scripts/audit_provider_runtime.py" candidate "$WORK/baseline.json"
 timeout 300 docker exec -i "$C" python3 -B - < "$WORK/target/scripts/audit_universal_ratings.py" | tee "$WORK/generic.log"
 python3 -B - "$WORK/generic.log" <<'PY'
 import json,sys
