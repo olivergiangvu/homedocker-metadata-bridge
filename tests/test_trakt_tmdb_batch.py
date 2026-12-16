@@ -102,3 +102,28 @@ class BatchTests(unittest.TestCase):
         d[0]["air_date"]="2024-01-02"
         t.append(copy.deepcopy(t[0]))
         self.assertEqual(batch.rating_plan(m,SID,[],t,d)[1],{})
+
+    def test_full_show_flatten_and_detached_application(self):
+        m,r,t,d=fixture()
+        t[0].update(rating=9.0,votes=30)
+        rows=batch.full_trakt_episodes([{"number":2,"episodes":t}])
+        self.assertEqual(rows,t)
+        _,plan=batch.rating_plan(m,SID,r,rows,[],20)
+        original=copy.deepcopy(m)
+        out=batch.apply_detached(m,plan)
+        self.assertEqual(m,original)
+        self.assertEqual(out["videos"][0]["rating"],8.4)
+        self.assertEqual(out["videos"][0]["ratingSource"],"imdb")
+        out["videos"][0].pop("rating")
+        out["videos"][0].pop("ratingSource")
+        self.assertEqual(out,m)
+
+    def test_incomplete_full_payload_and_invalid_plan(self):
+        m,r,t,d=fixture()
+        with self.assertRaises(ValueError):
+            batch.full_trakt_episodes([{"number":2,"episodes":t}])
+        with self.assertRaises(ValueError):
+            batch.apply_detached(m,{"missing":{"rating":8.4,"ratingSource":"imdb"}})
+        m["videos"][0]["rating"]=7.5
+        with self.assertRaises(ValueError):
+            batch.apply_detached(m,{SID+":3:1":{"rating":8.4,"ratingSource":"imdb"}})
