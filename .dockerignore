@@ -8,3 +8,4 @@
 !dashboard.py
 !web/
 !web/**
+!source_config.py
