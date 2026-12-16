@@ -74,7 +74,7 @@ while read -r expected f; do
     echo "Candidate checksum mismatch: $f" >&2; exit 2;
   }
 done <<'HASHES'
-e43d6459eae14f2736e7d25343291fa0b7177606 bridge.py
+ef1e1ef74b37deb27fe710671441a0328de3bc71 bridge.py
 bb3915be72f3fbd2ee92b700d782842d8cff7bfc compose.yml
 3f067dd9649db52228d24aa6dd85dad8bcc913f6 Dockerfile
 1628d89b4e5e22639eef39c8ed1e42f639996a89 episode_ratings.py
