@@ -13,7 +13,7 @@ import sqlite3
 import tempfile
 import time
 import urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager
 from episode_ratings import SCHEMA_VERSION, valid_rating, IMDB_ID
 
 BASE = "https://datasets.imdbws.com/"
@@ -33,12 +33,63 @@ RAW_RATINGS_SCHEMA = "CREATE TEMP TABLE raw_ratings (id TEXT PRIMARY KEY, rating
 CANARIES = (("tt0903747", "tt0959621"), ("tt0944947", "tt1480055"))
 
 
-def tsv(name):
+def open_dataset(name):
     request = urllib.request.Request(BASE + name + ".tsv.gz", headers={"User-Agent": "HomeDockerMetadataAggregator/0.5"})
-    with urllib.request.urlopen(request, timeout=90) as response:
-        with gzip.GzipFile(fileobj=response) as gz:
-            with io.TextIOWrapper(gz, encoding="utf-8", newline="") as stream:
-                yield from csv.DictReader(stream, delimiter="\t", quoting=csv.QUOTE_NONE)
+    return urllib.request.urlopen(request, timeout=90)
+
+
+def read_tsv(response):
+    with gzip.GzipFile(fileobj=response) as gz:
+        with io.TextIOWrapper(gz, encoding="utf-8", newline="") as stream:
+            yield from csv.DictReader(stream, delimiter="\t", quoting=csv.QUOTE_NONE)
+
+
+def tsv(name):
+    with open_dataset(name) as response:
+        yield from read_tsv(response)
+
+
+@contextmanager
+def episode_passes(source, directory):
+    """Two passes over the identical mapping snapshot; one network download."""
+    if source is not tsv:
+        yield lambda: source("title.episode")
+        return
+    started = time.monotonic()
+    # Anonymous compressed spool is closed on every exit, including child death.
+    with tempfile.TemporaryFile(dir=directory) as spool:
+        with open_dataset("title.episode") as response:
+            shutil.copyfileobj(response, spool, length=1024 * 1024)
+        print(f"episode compressed spool bytes={spool.tell():,} seconds={time.monotonic()-started:.1f}", flush=True)
+        def replay():
+            spool.seek(0)
+            yield from read_tsv(spool)
+        yield replay
+
+
+class CandidateFilter:
+    """Fixed-size Bloom prefilter. Never authoritative: SQL checks all positives.
+
+    Two independent sections of the process-local hash select bits. Only used
+    within one build; no persisted hash or probabilistic identity decision.
+    """
+    def __init__(self, bits=25):
+        self.mask = (1 << bits) - 1
+        self.data = bytearray((1 << bits) // 8)
+
+    def add(self, key):
+        h = hash(key)
+        for pos in (h & self.mask, (h >> 32) & self.mask):
+            self.data[pos >> 3] |= 1 << (pos & 7)
+
+    def __contains__(self, key):
+        h = hash(key)
+        a, b = h & self.mask, (h >> 32) & self.mask
+        return bool(self.data[a >> 3] & (1 << (a & 7)) and self.data[b >> 3] & (1 << (b & 7)))
+
+
+def stage_log(name, start, count):
+    print(f"{name} rows={count:,} seconds={time.monotonic()-start:.1f}", flush=True)
 
 
 def batches(rows, size=BATCH):
@@ -75,11 +126,13 @@ def episode_rows(rows):
             yield ident, parent, season, episode
 
 
-def basics_rows(rows):
+def basics_rows(rows, candidates=None):
     for r in rows:
         if r["titleType"] != "tvEpisode":
             continue
         ident = r["tconst"]
+        if candidates is not None and ident not in candidates:
+            continue
         if not IMDB_ID.fullmatch(ident):
             continue
         year = positive_int(r["startYear"])
@@ -100,43 +153,82 @@ def build_db(path, source=tsv, min_rows=100000, canaries=CANARIES):
         db.execute("PRAGMA page_size=4096")
         db.executescript(SCHEMA + RAW_RATINGS_SCHEMA)
         db.execute("PRAGMA temp.cache_size=-16384")
-        db.execute("CREATE TEMP TABLE mappings (episode_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL) WITHOUT ROWID")
-        for batch in batches(rating_rows(source("title.ratings"))):
+        rating_filter = CandidateFilter(25)
+        phase = time.monotonic()
+        def ratings():
+            for row in rating_rows(source("title.ratings")):
+                rating_filter.add(row[0])
+                yield row
+        for batch in batches(ratings()):
             db.executemany("INSERT INTO raw_ratings VALUES (?,?,?)", batch)
         db.commit()
         raw_count = db.execute("SELECT count(*) FROM raw_ratings").fetchone()[0]
-        print(f"ratings rows={raw_count:,}", flush=True)
+        stage_log("ratings", phase, raw_count)
         if raw_count < min_rows:
             raise ValueError("ratings dataset unexpectedly small")
-        for batch in batches(episode_rows(source("title.episode"))):
-            db.executemany("INSERT INTO mappings VALUES (?,?,?,?)", batch)
-        db.commit()
-        total = db.execute("SELECT count(*) FROM mappings").fetchone()[0]
-        print(f"episode mapping rows={total:,}", flush=True)
-        if total < min_rows:
-            raise ValueError("episode dataset unexpectedly small")
-        # Full mapping staging is temporary. Publish only rated slots and
-        # their ambiguity siblings; never write millions of irrelevant rows
-        # into the final database and then delete them.
-        db.execute("INSERT INTO episodes(episode_id,parent_id,season,episode,rating,votes) "
-                   "SELECT m.episode_id,m.parent_id,m.season,m.episode,r.rating,r.votes "
-                   "FROM raw_ratings r JOIN mappings m ON m.episode_id=r.id")
-        db.execute("CREATE TEMP TABLE rated_pairs AS SELECT DISTINCT parent_id,season,episode FROM episodes")
-        db.execute("CREATE INDEX temp.mapping_pair ON mappings(parent_id,season,episode)")
-        db.execute("INSERT INTO episodes(episode_id,parent_id,season,episode) "
-                   "SELECT m.episode_id,m.parent_id,m.season,m.episode FROM rated_pairs p "
-                   "JOIN mappings m ON m.parent_id=p.parent_id AND m.season=p.season AND m.episode=p.episode "
-                   "LEFT JOIN raw_ratings r ON r.id=m.episode_id WHERE r.id IS NULL")
+        total = 0
+        with episode_passes(source, path.parent) as replay:
+            phase = time.monotonic()
+            def rated_candidates():
+                nonlocal total
+                for ident, parent, season, episode in episode_rows(replay()):
+                    total += 1
+                    if total % 1000000 == 0:
+                        stage_log("episode pass1 progress", phase, total)
+                    if ident in rating_filter:
+                        yield ident, parent, season, episode, ident
+            for batch in batches(rated_candidates()):
+                db.executemany("INSERT INTO episodes(episode_id,parent_id,season,episode,rating,votes) "
+                               "SELECT ?,?,?,?,rating,votes FROM raw_ratings WHERE id=?", batch)
+            db.commit()
+            stage_log("episode pass1 scanned", phase, total)
+            if total < min_rows:
+                raise ValueError("episode dataset unexpectedly small")
+            db.execute("CREATE TEMP TABLE rated_pairs (parent_id TEXT, season INTEGER, episode INTEGER, "
+                       "PRIMARY KEY(parent_id,season,episode)) WITHOUT ROWID")
+            db.execute("INSERT OR IGNORE INTO rated_pairs SELECT parent_id,season,episode FROM episodes")
+            pair_filter = CandidateFilter(24)
+            for row in db.execute("SELECT parent_id,season,episode FROM rated_pairs"):
+                pair_filter.add(row)
+            phase = time.monotonic()
+            second_total = 0
+            def sibling_candidates():
+                nonlocal second_total
+                for ident, parent, season, episode in episode_rows(replay()):
+                    second_total += 1
+                    if second_total % 1000000 == 0:
+                        stage_log("episode pass2 progress", phase, second_total)
+                    if (parent, season, episode) in pair_filter:
+                        # Exact checks exclude already-rated IDs and false positives.
+                        yield ident, parent, season, episode, parent, season, episode, ident
+            for batch in batches(sibling_candidates()):
+                db.executemany("INSERT INTO episodes(episode_id,parent_id,season,episode) "
+                               "SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM rated_pairs WHERE parent_id=? AND season=? AND episode=?) "
+                               "AND NOT EXISTS (SELECT 1 FROM raw_ratings WHERE id=?)", batch)
+            if second_total != total:
+                raise ValueError("episode replay count changed")
+            stage_log("episode pass2 scanned", phase, second_total)
         db.execute("DROP TABLE rated_pairs")
-        db.execute("DROP TABLE mappings")
         db.execute("DROP TABLE raw_ratings")
         db.commit()
+        del rating_filter, pair_filter
         stored = db.execute("SELECT count(*) FROM episodes").fetchone()[0]
         print(f"compact stored rows={stored:,}; removed unrated-only mappings={total-stored:,}", flush=True)
-        for batch in batches(basics_rows(source("title.basics"))):
+        title_filter = CandidateFilter(24)
+        for (ident,) in db.execute("SELECT episode_id FROM episodes WHERE rating IS NOT NULL"):
+            title_filter.add(ident)
+        phase = time.monotonic()
+        title_count = 0
+        for batch in batches(basics_rows(source("title.basics"), title_filter)):
             db.executemany("UPDATE episodes SET title=?, original_title=?, year=? "
                            "WHERE episode_id=? AND rating IS NOT NULL", batch)
+            title_count += len(batch)
+            if title_count % 100000 == 0:
+                stage_log("title candidate progress", phase, title_count)
         db.commit()
+        stage_log("title candidates", phase, title_count)
+        del title_filter
+        phase = time.monotonic()
         db.execute("CREATE INDEX episodes_parent_pair ON episodes(parent_id,season,episode)")
         rated = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL").fetchone()[0]
         verified = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL AND title IS NOT NULL AND year IS NOT NULL").fetchone()[0]
@@ -156,6 +248,7 @@ def build_db(path, source=tsv, min_rows=100000, canaries=CANARIES):
         db.execute("VACUUM")
         if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
             raise ValueError("SQLite integrity check failed")
+        stage_log("index/validation", phase, stored)
     print(f"index built in {time.monotonic()-started:.1f}s; bytes={path.stat().st_size:,}", flush=True)
     return total, rated, verified
 
@@ -272,9 +365,9 @@ if __name__ == "__main__":
     parser.add_argument("--low-priority", action="store_true")
     args = parser.parse_args()
     if args.low_priority:
-        os.nice(15)
+        os.nice(10)
         # BusyBox ionice is not guaranteed in every base image. Best effort only.
         if shutil.which("ionice"):
             import subprocess
-            subprocess.run(["ionice", "-c", "3", "-p", str(os.getpid())], check=False)
+            subprocess.run(["ionice", "-c", "2", "-n", "7", "-p", str(os.getpid())], check=False)
     refresh(args.output, compact_only=args.compact_existing)
