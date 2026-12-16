@@ -176,6 +176,8 @@ def rating_plan(meta,sid,rows,tr,tm,minimum=20,*,today=None,imdb_minimum=20):
         if not options:
             return
         v=options[0]
+        if m and not t and claims(v,"tmdb")!={mid} and pair(v)!=pair(m,"tmdb"):
+            return
         if any(x is not v for x in options) or shday(v)!=d:
             stats["fallback_identity_conflict"]+=1
             return
@@ -372,8 +374,14 @@ def resolve(meta,sid,rows,client,today,minimum,imdb_minimum,primary):
         try:
             show=client.get("trakt","/shows/"+sid)
             si=ids(show)
-            if si.get("imdb")!=sid or not num(si.get("trakt")): raise ValueError("Trakt parent")
+            if si.get("imdb")!=sid or not num(si.get("trakt")):
+                primary.set_result({})
+                return {}
             mid=num(si.get("tmdb"))
+            cm=claims(meta,"tmdb")
+            if len(cm)>1 or "INVALID" in cm or (mid and cm and cm!={mid}):
+                primary.set_result({})
+                return {}
             seasons=client.get("trakt",f"/shows/{si['trakt']}/seasons?extended=full,episodes")
             tr=full_trakt_episodes(seasons)
         except Exception:
