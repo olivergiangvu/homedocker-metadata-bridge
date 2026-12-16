@@ -25,6 +25,7 @@ from pathlib import Path
 import episode_ratings
 import refresh_scheduler
 import dashboard
+import source_config
 
 LOG = logging.getLogger("metadata-bridge")
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -70,6 +71,7 @@ def validated_base(manifest_url):
     return manifest_url.rsplit("/manifest.json", 1)[0]
 
 BASES = {"sh": validated_base(SH), "tvdb": validated_base(SH2)}
+SOURCE_STORE = None
 
 
 class Cache:
@@ -133,7 +135,7 @@ class Cache:
         if len(body) > self.max_bytes or ttl <= 0:
             return None
         index = None
-        if key in (("sh", "manifest.json", ""), ("tvdb", "manifest.json", "")) and isinstance(value, dict):
+        if len(key) == 3 and key[0] in BASES and key[1:] == ("manifest.json", "") and isinstance(value, dict):
             catalogs = value.get("catalogs") or []
             if isinstance(catalogs, list):
                 index = frozenset((c["type"], c["id"]) for c in catalogs
@@ -265,7 +267,7 @@ def _fetch_raw(provider, path, query, key):
         url += "?" + query
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+        with (source_config.open_managed(req, TIMEOUT) if SOURCE_STORE is not None and provider in SOURCE_STORE.managed else urllib.request.urlopen(req, timeout=TIMEOUT)) as response:
             if response.status != 200:
                 return None, None, None
             body = response.read(MAX_BODY + 1)
@@ -344,7 +346,7 @@ def _request_json(provider, path, query=""):
     observed = None
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+        with (source_config.open_managed(req, TIMEOUT) if SOURCE_STORE is not None and provider in SOURCE_STORE.managed else urllib.request.urlopen(req, timeout=TIMEOUT)) as response:
             if response.status != 200:
                 return None
             body = response.read(MAX_BODY + 1)
@@ -370,6 +372,8 @@ def _request_json(provider, path, query=""):
 
 
 def request_json(provider, path, query=""):
+    if provider not in BASES:
+        return None
     if not is_search_path(path):
         return _request_json(provider, path, query)
 
@@ -865,7 +869,7 @@ def canonical_search_entries(grouped, media_type):
 # Opaque catalog IDs are reversibly namespaced. SH and SH2 can reuse an ID.
 _VALID_ID = re.compile(r"[A-Za-z0-9:_.,@-]{1,240}\Z")
 _VALID_TYPE = re.compile(r"[A-Za-z0-9_.-]{1,48}\Z")
-_PROXY_ID = re.compile(r"hd-(sh|tvdb)-([A-Za-z0-9_-]{1,340})\Z")
+_PROXY_ID = re.compile(r"hd-(sh|tvdb|s[0-9a-f]{12})-([A-Za-z0-9_-]{1,340})\Z")
 _VALID_EXTRA = re.compile(r"[A-Za-z0-9%_.~!$&'()*+,;=:@-]{0,1600}\Z")
 
 
@@ -877,7 +881,7 @@ def proxied_catalog_id(provider, original):
 def source_catalogs():
     """Copy user-configured SH/SH2 descriptors, preserving order/extras/names."""
     result = []
-    for provider in ("sh", "tvdb"):
+    for provider in BASES:
         manifest_data = request_json(provider, "manifest.json") or {}
         for catalog in manifest_data.get("catalogs") or []:
             if not isinstance(catalog, dict):
@@ -897,6 +901,8 @@ def resolve_catalog(media_type, bridged_id):
     if not match:
         return None
     provider, encoded = match.groups()
+    if provider not in BASES:
+        return None
     try:
         cid = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-8")
     except (ValueError, UnicodeError):
@@ -1031,6 +1037,9 @@ def passthrough_catalog(provider, media_type, catalog_id, extra=""):
     source = request_json(provider, path + ".json")
     if not isinstance(source, dict):
         return None
+    # Generic secondary sources supplement catalogs/search only; never drive identity mixing.
+    if provider not in ("sh", "tvdb"):
+        return source
     # SEARCH_FAST_PATH_V041
     # Skip blocking metadata enrichment for search results.
     if "search" in urllib.parse.parse_qs(
@@ -1449,7 +1458,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200 if payload else 404, payload or {"error": "not found"})
         if CATALOG_PASSTHROUGH_ENABLED:
             match = re.fullmatch(
-                r"/catalog/([A-Za-z0-9_.-]{1,48})/(hd-(?:sh|tvdb)-[A-Za-z0-9_-]{1,340})(?:/([^/]*))?\.json",
+                r"/catalog/([A-Za-z0-9_.-]{1,48})/(hd-(?:sh|tvdb|s[0-9a-f]{12})-[A-Za-z0-9_-]{1,340})(?:/([^/]*))?\.json",
                 route)
             if match:
                 media_type, bridged_id, extra = match.groups()
@@ -1481,11 +1490,20 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
 def main():
     # Runtime reads SQLite; the optional scheduler writes only to the data volume.
-    for provider in BASES:
-        data = request_json(provider, "manifest.json")
-        if not data or not isinstance(data.get("resources"), list):
-            LOG.error("Cannot start: %s manifest not reachable/valid", provider)
-            sys.exit(2)
+    global SOURCE_STORE, BASES
+    SOURCE_STORE = source_config.Store(Path(EPISODE_RATINGS_PATH).parent, SH, SH2)
+    SOURCE_STORE.initialize_admin()
+    SOURCE_STORE.activate_pending()
+    BASES = SOURCE_STORE.bases()
+    dashboard.register_sources(BASES)
+    # Only the primary is required for startup; secondary failure is fail-open.
+    data = request_json("sh", "manifest.json")
+    if not data or not isinstance(data.get("resources"), list):
+        LOG.error("Cannot start: primary manifest not reachable/valid")
+        sys.exit(2)
+    # Preserve the legacy SH2 startup cache, without requiring it to be reachable.
+    if "tvdb" in BASES:
+        request_json("tvdb", "manifest.json")
     LOG.info("Ready host=%s port=%s, SH watch_state untouched", HOST, PORT)
     server = BridgeHTTPServer((HOST, PORT), Handler)
     dashboard.start(globals())
