@@ -22,6 +22,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import episode_ratings
 
 LOG = logging.getLogger("metadata-bridge")
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -31,6 +32,10 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
+VERSION = "0.5.0-beta.1"
+EPISODE_RATINGS_ENABLED = os.getenv("EPISODE_RATINGS_ENABLED", "0").lower() in ("1", "true", "yes")
+EPISODE_RATINGS_PATH = os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")
+EPISODE_RATINGS_MIN_VOTES = max(1, min(100000, int(os.getenv("EPISODE_RATINGS_MIN_VOTES", "20"))))
 TIMEOUT = float(os.getenv("UPSTREAM_TIMEOUT", "7"))
 MAX_CACHE = max(32, min(512, int(os.getenv("CACHE_ITEMS", "128"))))
 TTL_META = max(30, int(os.getenv("META_TTL_SECONDS", "1800")))
@@ -1079,7 +1084,7 @@ def manifest():
                   "extra": [{"name": "search", "isRequired": True}]}])
     return {
         "id": "com.homedocker.metadata-bridge",
-        "version": "0.4.6",
+        "version": VERSION,
         "name": "HomeDocker Unified Metadata",
         "description": "Read-only configured SH/SH2 catalogs with logo enrichment; SH keeps watch state",
         "resources": ([{"name": "meta", "types": ["movie", "series"],
@@ -1136,6 +1141,22 @@ def search(media_type, value):
     return canonical_search_entries(interleaved, media_type)
 
 
+def enrich_series_detail(meta, media_id):
+    """Rating enrichment is detail-only; never call from search/catalog assembly."""
+    if not EPISODE_RATINGS_ENABLED or not isinstance(meta, dict) or is_sh_anime_series(meta, media_id):
+        return
+    imdb_id = ids_of(meta).get("imdb")
+    if not imdb_id:
+        return
+    # A caller's explicit IMDb series id must agree with the verified meta.
+    if re.fullmatch(r"tt[0-9]+", media_id) and media_id != imdb_id:
+        return
+    stats = episode_ratings.enrich(meta, imdb_id, EPISODE_RATINGS_PATH, EPISODE_RATINGS_MIN_VOTES)
+    LOG.info("Episode ratings added=%d native=%d rejected=%d index_unavailable=%d",
+             stats["added"], stats["native"], sum(v for k, v in stats.items()
+             if k not in ("added", "native", "index_unavailable")), stats["index_unavailable"])
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "HomeDockerMetadataBridge/0.1"
     def log_message(self, fmt, *args):
@@ -1155,7 +1176,11 @@ class Handler(BaseHTTPRequestHandler):
         route = urllib.parse.urlsplit(self.path).path
         if route == "/health":
             return self.send_json(200, {"status": "ok", "service": "metadata-bridge",
-                                        "version": "0.4.6"})
+                                        "version": VERSION})
+        if route == "/ratings/status":
+            return self.send_json(200, {"enabled": EPISODE_RATINGS_ENABLED,
+                                        "source": "imdb", "min_votes": EPISODE_RATINGS_MIN_VOTES,
+                                        **(episode_ratings.status(EPISODE_RATINGS_PATH) if EPISODE_RATINGS_ENABLED else {"status": "disabled"})})
         if route == "/manifest.json":
             return self.send_json(200, manifest())
         match = re.fullmatch(r"/meta/([^/]+)/(.+)\.json", route)
@@ -1166,6 +1191,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(400, {"error": "invalid media ID"})
             if CHINESE_CATALOG_ENGLISH_META_ENABLED and media_id.startswith("tch:"):
                 payload = chinese_catalog_english_meta(media_type, media_id)
+                if payload and media_type == "series":
+                    enrich_series_detail(payload.get("meta"), media_id)
                 return self.send_json(200 if payload else 404,
                                       payload or {"error": "tch metadata not found"})
             if media_type != "series":
@@ -1179,6 +1206,7 @@ class Handler(BaseHTTPRequestHandler):
                     payload = rebind_collection_sources(payload, "sh")
                 return self.send_json(200 if payload else 404, payload or {"error": "not found"})
             value, _, _ = series_meta(media_type, media_id)
+            enrich_series_detail(value, media_id)
             return self.send_json(200 if value else 404, {"meta": value} if value else {"error": "not found"})
         if CATALOG_PASSTHROUGH_ENABLED:
             match = re.fullmatch(
@@ -1213,7 +1241,7 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
 
 def main():
-    # No outgoing writes, no volume data mounts. Both upstreams must be reachable.
+    # No outgoing writes. The optional local IMDb snapshot is mounted read-only.
     for provider in BASES:
         data = request_json(provider, "manifest.json")
         if not data or not isinstance(data.get("resources"), list):
