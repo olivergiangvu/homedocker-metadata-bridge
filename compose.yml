@@ -11,7 +11,11 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 64
-    cpus: 1.00
+    logging:
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "2"
     environment:
       SH_MANIFEST_URL: ${SH_MANIFEST_URL:?Set in .env}
       SH2_MANIFEST_URL: ${SH2_MANIFEST_URL:?Set in .env}
