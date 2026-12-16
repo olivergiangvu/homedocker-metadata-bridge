@@ -41,7 +41,7 @@ else:
             # One retry after transient result TTL and ordinary provider cooldown.
             # Do not clear the cache, relax identity gates, or retry indefinitely.
             print("RETRY",sid,"initial_additions",count_additions(meta),flush=True)
-            time.sleep(35)
+            time.sleep(65 if count_additions(meta) else 35)
             meta,cold=get("/meta/series/"+sid+".json")
         v=copy.deepcopy(meta["meta"])
         counts=collections.Counter()
