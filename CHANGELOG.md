@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0 — Multi-provider ratings & unified configuration (release candidate)
+
+- On-demand Trakt identity resolution, local IMDb priority, Trakt and conditional TMDB episode-rating fallback; bounded provider concurrency and transient cache recovery.
+- Persistent Web UI configuration with private ENV mirror, credential validation, draft/apply/discard, five settings tabs and viewer/admin mode. Existing Watch State owner preserved.
+- Beta.6 live acceptance: +1,042 ratings, core 474/474, generic 336/336, metadata parity and owner UI acceptance 8/8. Stable packaging changes version only; activation and publication remain separate. [Release notes](docs/releases/v1.1.0.md).
+
 ## 1.0.3 — Anime and localized episode ratings (candidate)
 
 - Separate anime rating enrichment from metadata mixing; retain SH episode structure on series and anime routes. For anime without explicit episode IDs require an exact composite plus named title or reviewed alias; no generic-number-only fallback.
