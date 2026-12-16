@@ -32,7 +32,7 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
-VERSION = "0.5.0-beta.3"
+VERSION = "0.5.0-rc.1"
 EPISODE_RATINGS_ENABLED = os.getenv("EPISODE_RATINGS_ENABLED", "0").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_PATH = os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")
 EPISODE_RATINGS_MIN_VOTES = max(1, min(100000, int(os.getenv("EPISODE_RATINGS_MIN_VOTES", "20"))))
@@ -77,22 +77,32 @@ class Cache:
         self.size = 0
         self.max_bytes = max_bytes
         self.max_items = MAX_CACHE if max_items is None else max_items
-        self.hits = self.misses = self.evictions = 0
+        self.hits = self.misses = self.evictions = self.expired = 0
 
     def _remove(self, key):
         item = self.data.pop(key, None)
         if item:
             self.size -= len(item[1])
 
-    def get_entry(self, key):
+    def _purge_expired(self, now):
+        for key, item in list(self.data.items()):
+            if item[0] <= now:
+                self._remove(key)
+                self.expired += 1
+
+    def get_entry(self, key, count=True):
         with self.lock:
             item = self.data.get(key)
             if item and item[0] > time.monotonic():
                 self.data.move_to_end(key)
-                self.hits += 1
+                if count:
+                    self.hits += 1
                 return item[1], item[0]
-            self._remove(key)
-            self.misses += 1
+            if item:
+                self.expired += 1
+                self._remove(key)
+            if count:
+                self.misses += 1
         return None, None
 
     def get(self, key):
@@ -106,6 +116,7 @@ class Cache:
                 return None
             if item[0] <= time.monotonic():
                 self._remove(key)
+                self.expired += 1
                 return None
             index = item[2]
             if index is None:
@@ -126,8 +137,10 @@ class Cache:
                                   if isinstance(c, dict) and isinstance(c.get("type"), str)
                                   and isinstance(c.get("id"), str))
         with self.lock:
+            now = time.monotonic()
+            self._purge_expired(now)
             self._remove(key)
-            expires = time.monotonic() + ttl
+            expires = now + ttl
             self.data[key] = (expires, body, index)
             self.size += len(body)
             while self.size > self.max_bytes or len(self.data) > self.max_items:
@@ -138,8 +151,10 @@ class Cache:
 
     def stats(self):
         with self.lock:
+            self._purge_expired(time.monotonic())
             return {"entries": len(self.data), "bytes": self.size, "max_bytes": self.max_bytes,
-                    "hits": self.hits, "misses": self.misses, "evictions": self.evictions}
+                    "hits": self.hits, "misses": self.misses, "evictions": self.evictions,
+                    "expired": self.expired}
 
 CACHE = Cache()
 FINAL_CACHE = Cache(FINAL_CACHE_BYTES, 64)
@@ -213,6 +228,10 @@ class SearchCache:
 SEARCH_CACHE = SearchCache()
 SEARCH_FLIGHTS = {}
 SEARCH_LOCK = threading.Lock()
+RAW_LOCK = threading.Lock()
+RAW_FLIGHTS = {}
+RAW_JOINED = 0
+RAW_FETCHES = 0
 
 def is_search_path(path):
     if not path.startswith("catalog/"):
@@ -227,27 +246,88 @@ def is_search_path(path):
 
 
 
+def _fetch_raw(provider, path, query, key):
+    """Fetch once; immutable bytes may be shared safely by concurrent callers."""
+    global RAW_FETCHES
+    with RAW_LOCK:
+        RAW_FETCHES += 1
+    url = BASES[provider] + "/" + path.lstrip("/")
+    if query:
+        url += "?" + query
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+            if response.status != 200:
+                return None, None, None
+            body = response.read(MAX_BODY + 1)
+            if len(body) > MAX_BODY:
+                LOG.warning("Upstream body too large: %s", provider)
+                return None, None, None
+            result = json.loads(body)
+            if not isinstance(result, dict):
+                return None, None, None
+            ttl = TTL_SEARCH if path.startswith("catalog/") else TTL_META
+            expires = CACHE.put(key, result, ttl, body=body)
+            return result, body, expires
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as ex:
+        LOG.warning("Upstream unavailable/invalid: %s, route=%s, error=%s", provider,
+                    path.split("/")[0], ex.__class__.__name__)
+        return None, None, None
+
+
+def raw_request(provider, path, query=""):
+    """Coalesce identical raw misses without extra workers or shared mutable objects."""
+    global RAW_JOINED
+    key = (provider, path, query)
+    body, expires = CACHE.get_entry(key)
+    if body is not None:
+        trace_dependency(expires)
+        return json.loads(body)
+    with RAW_LOCK:
+        body, expires = CACHE.get_entry(key, count=False)
+        if body is not None:
+            future = None
+            leader = False
+        else:
+            future = RAW_FLIGHTS.get(key)
+            leader = future is None
+            if leader and len(RAW_FLIGHTS) < 32:
+                future = Future()
+                RAW_FLIGHTS[key] = future
+            elif not leader:
+                RAW_JOINED += 1
+    if body is not None:
+        trace_dependency(expires)
+        return json.loads(body)
+    if future is not None and not leader:
+        body, expires = future.result()
+        trace_dependency(expires)
+        return json.loads(body) if body is not None else None
+    try:
+        result, body, expires = _fetch_raw(provider, path, query, key)
+        if future is not None:
+            future.set_result((body, expires))
+        trace_dependency(expires)
+        return result
+    except BaseException as exc:
+        if future is not None:
+            future.set_exception(exc)
+        raise
+    finally:
+        if future is not None:
+            with RAW_LOCK:
+                RAW_FLIGHTS.pop(key, None)
+
+
 def _request_json(provider, path, query=""):
-    """GET upstream only. No credentials printed in errors or logs."""
+    """Keep the established search fast path and cache semantics unchanged."""
+    if not is_search_path(path):
+        return raw_request(provider, path, query)
     key = (provider, path, query)
     started = time.monotonic()
-    search_request = is_search_path(path)
-    cache = SEARCH_CACHE if search_request else CACHE
-
-    if search_request:
-        cached = cache.get(key)
-    else:
-        cached_body, expires = CACHE.get_entry(key)
-        cached = json.loads(cached_body) if cached_body is not None else None
-        if cached is not None:
-            trace_dependency(expires)
+    cached = SEARCH_CACHE.get(key)
     if cached is not None:
-        if search_request:
-            LOG.info(
-                "Search provider=%s cache=HIT ms=%d",
-                provider,
-                (time.monotonic()-started)*1000
-            )
+        LOG.info("Search provider=%s cache=HIT ms=%d", provider, (time.monotonic()-started)*1000)
         return cached
     url = BASES[provider] + "/" + path.lstrip("/")
     if query:
@@ -256,40 +336,22 @@ def _request_json(provider, path, query=""):
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
             if response.status != 200:
-                trace_dependency(None)
                 return None
             body = response.read(MAX_BODY + 1)
             if len(body) > MAX_BODY:
                 LOG.warning("Upstream body too large: %s", provider)
-                trace_dependency(None)
                 return None
             result = json.loads(body)
             if not isinstance(result, dict):
-                trace_dependency(None)
                 return None
-            ttl = TTL_SEARCH if path.startswith("catalog/") else TTL_META
-            if search_request:
-                items = result.get("metas")
-
-                if isinstance(items, list):
-                    cache.put(
-                        key, result,
-                        1800 if items else 300
-                    )
-
-                LOG.info(
-                    "Search provider=%s cache=MISS ms=%d",
-                    provider,
-                    (time.monotonic()-started)*1000
-                )
-            else:
-                trace_dependency(CACHE.put(key, result, ttl, body=body))
+            items = result.get("metas")
+            if isinstance(items, list):
+                SEARCH_CACHE.put(key, result, 1800 if items else 300)
+            LOG.info("Search provider=%s cache=MISS ms=%d", provider, (time.monotonic()-started)*1000)
             return result
-    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as ex:
-        # Deliberately avoid exception text: some HTTP libraries include tokenized URLs.
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as ex:
         LOG.warning("Upstream unavailable/invalid: %s, route=%s, error=%s", provider,
                     path.split("/")[0], ex.__class__.__name__)
-        trace_dependency(None)
         return None
 
 
@@ -1271,7 +1333,7 @@ def series_detail_response(media_id):
         return 200, body
     with FINAL_LOCK:
         # Close the race between first cache miss and flight registration.
-        body, _ = FINAL_CACHE.get_entry(key)
+        body, _ = FINAL_CACHE.get_entry(key, count=False)
         if body is not None:
             return 200, body
         future = FINAL_FLIGHTS.get(key)
@@ -1321,8 +1383,11 @@ class Handler(BaseHTTPRequestHandler):
             with SEARCH_CACHE.lock:
                 search_stats = {"entries": len(SEARCH_CACHE.data), "bytes": SEARCH_CACHE.size,
                                 "max_bytes": SEARCH_CACHE.max_bytes}
+            with RAW_LOCK:
+                raw_flights = {"active": len(RAW_FLIGHTS), "joined": RAW_JOINED, "fetches": RAW_FETCHES}
             return self.send_json(200, {"raw": CACHE.stats(), "search": search_stats,
-                                        "final": FINAL_CACHE.stats(), "final_enabled": FINAL_CACHE_ENABLED})
+                                        "final": FINAL_CACHE.stats(), "final_enabled": FINAL_CACHE_ENABLED,
+                                        "raw_flights": raw_flights})
         if route == "/ratings/status":
             return self.send_json(200, {"enabled": EPISODE_RATINGS_ENABLED,
                                         "source": "imdb", "min_votes": EPISODE_RATINGS_MIN_VOTES,
