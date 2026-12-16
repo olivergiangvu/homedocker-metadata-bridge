@@ -5,6 +5,7 @@ credentials, individual identity records or inferred approval packets.
 """
 import datetime as dt
 import json
+import os
 import resource
 import time
 import urllib.request
@@ -74,10 +75,14 @@ def analyze(raw,meta,sid,rows,*,today):
             ids=sh.explicit_ids(a)
             if len(ids)==1 and auto.explicit_fields_valid(a):
                 c["unrated_with_source_explicit_id"]+=1
+    by_vid={}
+    for v in raw['videos']:
+        if isinstance(v.get('id'),str):
+            by_vid.setdefault(v['id'],[]).append(v)
     for x in p:
         if x["classification"]=="explicit_id_qualified":
             # Provenance check is separate from structural classifier.
-            v=[v for v in raw["videos"] if v.get("id")==x["video_id"]]
+            v=by_vid.get(x["video_id"],[])
             if len(v)!=1 or sh.explicit_ids(v[0])!={x["episode_id"]}:
                 raise AssertionError("source explicit ID mismatch")
     assert c["explicit_id_qualified"]<=c["unrated_with_source_explicit_id"]
@@ -86,7 +91,12 @@ def analyze(raw,meta,sid,rows,*,today):
 def audit():
     import bridge
     import source_config
-    from identity_snapshot import file_token
+    def file_token(p):
+        try:
+            st=os.stat(p)
+            return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)
+        except FileNotFoundError:
+            return None
     path=bridge.EPISODE_RATINGS_PATH
     def state():
         a=file_token(path)
@@ -94,7 +104,7 @@ def audit():
         status=get("/ratings/status",cap=65536)
         b=file_token(path)
         rev=src.get("active_revision")
-        if (a!=b or src.get("pending_restart") or src.get("applying")
+        if (not a or a!=b or src.get("pending_restart") or src.get("applying")
             or src.get("activation_error") or rev!=src.get("revision")
             or not isinstance(rev,str) or not auto.ia.HEX.fullmatch(rev)
             or status.get("status")!="ready" or not status.get("enabled")
