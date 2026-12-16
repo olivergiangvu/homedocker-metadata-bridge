@@ -67,7 +67,7 @@ while read -r expected f; do
   }
 done <<'HASHES'
 aae1cf718a43949028cea1822df55298e607b1a0 bridge.py
-225acf84f4f32fa98c2c9be6305cdf463d7f94 compose.yml
+dc0be764d57d5f16ea62c9110ab204841f4b659d compose.yml
 2b70fe57b34a885434c71787a4f316fc0b1d4fa8 Dockerfile
 fdbf337c9612804951b7c5f45aa0b4b559db53b5 episode_ratings.py
 d313cb3d116f418f92e5c345f752297cd0fd019a imdb_index_builder.py
