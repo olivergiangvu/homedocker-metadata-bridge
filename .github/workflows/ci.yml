@@ -34,7 +34,15 @@ jobs:
           set -euo pipefail
           helper=scripts/deploy_v103_homedocker.sh
           count=13
-          if [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-config ]]; then
+          if grep -Fxq 'VERSION = "1.1.0"' bridge.py; then
+            helper=scripts/deploy_v110_managed_homedocker.sh
+            count=23
+            bash -n "$helper"
+            test "$(git hash-object runtime_config.py)" = 9fe53a696cbd4471066cb503b55d115aca483be5
+            test "$(git hash-object provider_ratings.py)" = d07488cb916c7508a8538a4743338094b0b570b7
+            test "$(git hash-object source_config.py)" = 5bc489dfa08d9d6483c33d2d1090859cec982921
+            test "$(git hash-object scripts/deploy_config_beta_homedocker.sh)" = 3031706a4b8ec3eb964b72e541f4502bc5eb3a3b
+          elif [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-config ]]; then
             helper=scripts/deploy_config_beta_homedocker.sh
             count=23
             bash -n "$helper"
@@ -132,37 +140,3 @@ jobs:
             exit 1
           fi
 
-  publish_v102:
-    # Owner-approved qualification; publish only after successful main CI.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'olivergiangvu/homedocker-metadata-bridge'
-    needs: checks
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency:
-      group: publish-v1-0-2
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Publish exact qualified v1.0.2 runtime
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if gh release view v1.0.2 >/dev/null 2>&1; then
-            echo 'Release exists; retain immutable release.'
-            exit 0
-          fi
-          QUALIFIED=afe92c46e73fea0a68cb7a4ecf011eb787f388de
-          git merge-base --is-ancestor "$QUALIFIED" "$GITHUB_SHA"
-          git diff --exit-code "$QUALIFIED" "$GITHUB_SHA" -- bridge.py compose.yml Dockerfile .dockerignore episode_ratings.py imdb_index_builder.py refresh_scheduler.py imdb_native.cpp dashboard.py source_config.py web tests scripts/audit_universal_ratings.py scripts/audit_final_cache.py scripts/deploy_v102_homedocker.sh .env.example
-          diff <(sed -n "/^done <<'HASHES'$/,/^HASHES$/p" scripts/deploy_v102_homedocker.sh) <(sed -n "/^done <<'HASHES'$/,/^HASHES$/p" scripts/deploy_stable_homedocker.sh)
-          test -s docs/releases/v1.0.2.md
-          if git ls-remote --exit-code --tags origin refs/tags/v1.0.2 >/dev/null 2>&1; then
-            echo 'Tag exists without release; review manually.'
-            exit 1
-          fi
-          gh release create v1.0.2 --target "$GITHUB_SHA" --title 'Metadata Aggregator for AIOStreams v1.0.2 — Universal IMDb Episode Rating Stable' --notes-file docs/releases/v1.0.2.md --latest
