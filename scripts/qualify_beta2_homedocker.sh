@@ -91,7 +91,7 @@ ca21ec9a747c27843c3550932e15b6eb1b1b9e1e web/icon.svg
 aab6e5250b1e95afcb539e59c92fe4835966d148 identity_worker.py
 fe909e224b9ba8ba63ed5b2d5d6c4a20df7482aa identity_snapshot.py
 c44c07a5df0851ecd7b2701331c52456f27536d9 identity_runtime.py
-1a59bf928c91ca2ce57b940e0a1653c97cb5072b scripts/audit_beta2_runtime.py
+6b2fd37bb2e32d894f0265ab6b23732d5ca62231 scripts/audit_beta2_runtime.py
 c09cc127883f4e3fd5de4b213d0a88cc585229a5 scripts/audit_universal_ratings.py
 73917eb1c4af5a984e087326986a4db2a45257ed scripts/audit_beta2_anime.py
 0d87c9bd21f9811f1faedec53006ee90df091c04 .dockerignore
@@ -171,10 +171,25 @@ PY
   docker stats --no-stream "$C"
   [[ "$(docker inspect -f '{{.State.OOMKilled}}:{{.RestartCount}}' "$C")" == false:0 ]]
 done
-echo "=== SHADOW OFF/ON QUALIFICATION PASS ==="
+echo "=== SHADOW OFF/ON FUNCTIONAL CHECKS PASS ==="
+PERF_RC=0
+python3 -B - "$WORK/off.json" "$WORK/on.json" <<'PY' || PERF_RC=$?
+import json,sys
+results=[json.load(open(p)) for p in sys.argv[1:]]
+for r in results:
+    print("PERFORMANCE",r["mode"],"repeated median",r["warm_median_ms"],
+          "core median",r["core_warm_median_ms"],"confirmed cache hit median",r["confirmed_hit_median_ms"])
+if any(r["warm_median_ms"]>=10 for r in results):
+    print("PERFORMANCE REVIEW REQUIRED; target unchanged (<10ms)")
+    raise SystemExit(3)
+PY
+if [[ "$PERF_RC" == 0 ]]; then
+  echo "=== SHADOW OFF/ON QUALIFICATION PASS ==="
+fi
 # Restore even on success; never leave an unapproved shadow worker enabled.
 restore
 SWAPPED=0
 curl -fsS --max-time 5 http://127.0.0.1:18123/health
 echo
 echo "=== TRIAL COMPLETE; V1.0.3 RESTORED ==="
+exit "$PERF_RC"
