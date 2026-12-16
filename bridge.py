@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import episode_ratings
+import refresh_scheduler
 
 LOG = logging.getLogger("metadata-bridge")
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -32,7 +33,8 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
-VERSION = "0.5.0-rc.2"
+VERSION = "0.5.0-rc.3"
+REFRESH_ENABLED = os.getenv("IMDB_REFRESH_ENABLED", "1").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_ENABLED = os.getenv("EPISODE_RATINGS_ENABLED", "0").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_PATH = os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")
 EPISODE_RATINGS_MIN_VOTES = max(1, min(100000, int(os.getenv("EPISODE_RATINGS_MIN_VOTES", "20"))))
@@ -1388,6 +1390,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"raw": CACHE.stats(), "search": search_stats,
                                         "final": FINAL_CACHE.stats(), "final_enabled": FINAL_CACHE_ENABLED,
                                         "raw_flights": raw_flights})
+        if route == "/ratings/refresh/status":
+            return self.send_json(200, refresh_scheduler.diagnostics(EPISODE_RATINGS_PATH) if EPISODE_RATINGS_ENABLED and REFRESH_ENABLED else {"enabled": False})
         if route == "/ratings/status":
             return self.send_json(200, {"enabled": EPISODE_RATINGS_ENABLED,
                                         "source": "imdb", "min_votes": EPISODE_RATINGS_MIN_VOTES,
@@ -1450,14 +1454,17 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
 
 def main():
-    # No outgoing writes. The optional local IMDb snapshot is mounted read-only.
+    # Runtime reads SQLite; the optional scheduler writes only to the data volume.
     for provider in BASES:
         data = request_json(provider, "manifest.json")
         if not data or not isinstance(data.get("resources"), list):
             LOG.error("Cannot start: %s manifest not reachable/valid", provider)
             sys.exit(2)
     LOG.info("Ready host=%s port=%s, SH watch_state untouched", HOST, PORT)
-    BridgeHTTPServer((HOST, PORT), Handler).serve_forever(poll_interval=0.5)
+    server = BridgeHTTPServer((HOST, PORT), Handler)
+    if EPISODE_RATINGS_ENABLED and REFRESH_ENABLED:
+        refresh_scheduler.start(EPISODE_RATINGS_PATH)
+    server.serve_forever(poll_interval=0.5)
 
 
 if __name__ == "__main__":
