@@ -284,6 +284,7 @@ def snapshot(b):
             "requests":requests,"latency_bucket_upper_ms":BUCKETS,
             "cache":{"raw":raw,"search":search,"final":final,"raw_flights":flights,"search_active":search_active,"final_active":final_active},
             "ratings":{"enabled":enabled,"min_votes":b["EPISODE_RATINGS_MIN_VOTES"],**ratings},
+            "identity":b["identity_status"]() if "identity_status" in b else {"enabled":False,"mode":"disabled"},
             "refresh":refresh_view(b,now),"enrichment":enrich,"events":events,"system":system(b["EPISODE_RATINGS_PATH"]),
             "configuration":{"catalog_passthrough":b["CATALOG_PASSTHROUGH_ENABLED"],"chinese_english":b["CHINESE_CATALOG_ENGLISH_META_ENABLED"],
                 "chinese_year":b["CHINESE_CATALOG_TITLE_YEAR_ENABLED"],"final_cache":b["FINAL_CACHE_ENABLED"],"ratings":enabled,
