@@ -195,6 +195,14 @@ def compare(b,a):
     for sid,x in a["series"].items():
         assert x["hash"]==b["series"][sid]["hash"],("cross-phase parity changed",sid)
     print("PARITY PASS",b["mode"],a["mode"],len(a["series"]))
+    large=a["series"]["tt0388629"]
+    print("LARGE SERIES",a["mode"],json.dumps({
+        "payload_bytes":large["payload_bytes"],
+        "repeat_hits":large["repeat_hits"],"repeat_misses":large["repeat_misses"],
+        "median_ms":large["warm_median_ms"],
+        "confirmed_hits":large["repeat_hits"]==7 and large["repeat_misses"]==0
+    }))
+
     print("Warm median target <10ms:",a["warm_median_ms"],"PASS" if a["warm_median_ms"]<10 else "REVIEW")
     # Keep the existing threshold, but collect both modes before evaluating it.
     # Functional/snapshot/identity failures above still abort immediately.
