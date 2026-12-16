@@ -17,7 +17,7 @@ def report(mode="baseline"):
     return {"mode":mode,"state":{"built_at":"fixture","active_revision":"a"*64},
             "manifest":"m","catalog_search":{k:{"descriptor":"d","identities":"i","count":1}
                 for k in ("catalog","search")},
-            "series":{"tt1000":{"hash":"h"}},"warm_median_ms":6.5}
+            "series":{"tt1000":{"hash":"h"},"tt0388629":{"hash":"large","payload_bytes":1254892,"repeat_hits":7,"repeat_misses":0,"warm_median_ms":40.0}},"warm_median_ms":6.5}
 
 class Beta2AuditTests(unittest.TestCase):
     def test_state_json_roundtrip(self):
