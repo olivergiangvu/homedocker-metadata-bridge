@@ -239,3 +239,56 @@ class RatingTests(unittest.TestCase):
                 builder.refresh(self.path)
         self.assertEqual(original, self.path.read_bytes())
 
+
+    def test_candidate_filter_has_no_false_negatives(self):
+        filt = builder.CandidateFilter(12)
+        keys = ["tt%07d" % i for i in range(2000)] + [(PARENT, 1, i) for i in range(2000)]
+        for key in keys:
+            filt.add(key)
+        self.assertTrue(all(key in filt for key in keys))
+
+    def test_all_false_positives_still_require_exact_sql(self):
+        target = self.path.with_name("all-candidates.sqlite")
+        with patch.object(builder.CandidateFilter, "__contains__", return_value=True):
+            builder.build_db(target, source=source, min_rows=1, canaries=((PARENT, EP),))
+        with sqlite3.connect(self.path) as old, sqlite3.connect(target) as new:
+            sql = "SELECT * FROM episodes ORDER BY episode_id"
+            self.assertEqual(old.execute(sql).fetchall(), new.execute(sql).fetchall())
+
+    def test_unrated_sibling_before_rated_mapping_is_retained(self):
+        def reversed_source(name):
+            rows = list(source(name))
+            return iter(reversed(rows)) if name == "title.episode" else iter(rows)
+        target = self.path.with_name("reversed.sqlite")
+        builder.build_db(target, source=reversed_source, min_rows=1, canaries=((PARENT, EP),))
+        with sqlite3.connect(self.path) as old, sqlite3.connect(target) as new:
+            sql = "SELECT * FROM episodes ORDER BY episode_id"
+            self.assertEqual(old.execute(sql).fetchall(), new.execute(sql).fetchall())
+
+    def test_episode_spool_replays_identical_gzip_without_redownload(self):
+        import gzip
+        import io
+        raw = b"tconst\tparentTconst\tseasonNumber\tepisodeNumber\n"
+        raw += b"tt0959621\ttt0903747\t1\t1\n"
+        with patch.object(builder, "open_dataset", return_value=io.BytesIO(gzip.compress(raw))) as download:
+            with builder.episode_passes(builder.tsv, self.path.parent) as replay:
+                first, second = list(replay()), list(replay())
+            self.assertEqual(first, second)
+            self.assertEqual(first[0]["tconst"], EP)
+            download.assert_called_once_with("title.episode")
+
+    def test_new_ratings_and_mapping_changes_are_not_frozen(self):
+        def changed_source(name):
+            rows = list(source(name))
+            if name == "title.ratings":
+                rows[0]["averageRating"] = "9.2"
+                rows.append({"tconst":"tt1234571","averageRating":"8.8","numVotes":"100"})
+            if name == "title.basics":
+                rows.append({"tconst":"tt1234571","titleType":"tvEpisode","primaryTitle":"Fourth",
+                             "originalTitle":"Fourth","startYear":"2008"})
+            return iter(rows)
+        target = self.path.with_name("changed.sqlite")
+        builder.build_db(target, source=changed_source, min_rows=1, canaries=((PARENT, EP),))
+        with sqlite3.connect(target) as db:
+            self.assertEqual(db.execute("SELECT rating FROM episodes WHERE episode_id=?", (EP,)).fetchone(), (9.2,))
+            self.assertEqual(db.execute("SELECT rating,title FROM episodes WHERE episode_id='tt1234571'").fetchone(), (8.8,"Fourth"))
