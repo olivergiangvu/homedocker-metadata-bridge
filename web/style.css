@@ -4,3 +4,26 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple
 .theme-control{display:flex;align-items:center;gap:7px}.theme-control label{font-size:12px;color:var(--muted);font-weight:600}.theme-control select{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px;max-width:145px;cursor:pointer}.theme-control select:focus-visible{outline:3px solid var(--accent);outline-offset:3px}@media(max-width:760px){.theme-control label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.theme-control select{font-size:12px;padding:7px 4px;max-width:124px}.topbar{flex-wrap:wrap}}
 
 .source-field{display:grid;gap:5px;margin:10px 0}.source-field input{width:100%;min-width:0;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:9px;font:inherit}.source-field input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.source-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}.primary-action{color:var(--accent);font-weight:650}.danger-action{color:var(--bad)}.source-message{color:var(--muted);font-size:13px;overflow-wrap:anywhere}#content>.card{margin-bottom:14px}#content>.grid+.primary-action{margin-top:14px}
+
+/* Configuration workspace: shared theme tokens, no new dependencies. */
+.config-access{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.access-pill{color:var(--muted);font-size:12px;font-weight:650}.access-pill.ready{color:var(--ok)}
+.config-summary{display:grid;grid-template-columns:1fr 1fr;column-gap:24px;align-items:center}
+.config-summary h2,.config-summary .note{grid-column:1/-1}.config-summary .row{min-width:0}.config-summary button{justify-self:start;font-size:12px}
+.config-tabs{display:flex;gap:5px;overflow-x:auto;padding:4px 3px 10px;margin-bottom:8px}
+.config-tabs button{flex:0 0 auto;color:var(--muted);background:transparent;border-color:transparent;white-space:nowrap}
+.config-tabs button[aria-pressed=true]{background:var(--soft);color:var(--accent);font-weight:700;border-color:var(--line)}
+.config-panel>.card{margin-bottom:14px}
+.config-field{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:54px;border-bottom:1px solid var(--line);padding:10px 0}
+.config-field:last-of-type{border-bottom:0}.config-label{min-width:0}.config-change{display:block;color:var(--warn);font-size:11px;font-weight:650}.config-change:empty{display:none}
+.config-number{width:116px;max-width:38%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;flex-shrink:0;text-align:right}
+.config-switch{appearance:none;width:38px;height:22px;border:1px solid var(--line);border-radius:15px;background:var(--muted);position:relative;flex:none;margin:0;cursor:pointer}
+.config-switch:before{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:#fff;left:2px;top:2px;transition:transform .12s}
+.config-switch:checked{background:var(--ok);border-color:var(--ok)}.config-switch:checked:before{transform:translateX(16px)}
+.config-switch:focus-visible,.config-number:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+button:disabled,.config-field input:disabled,.config-provider input:disabled{opacity:.55;cursor:not-allowed}
+.config-provider+.config-provider{border-top:1px solid var(--line);margin-top:18px;padding-top:18px}
+.config-actionbar{position:sticky;bottom:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:12px;padding:12px 14px;margin-top:16px}
+.config-actionbar .source-actions{margin:0;justify-content:flex-end}.config-actionstatus{color:var(--muted);font-size:12px;font-weight:650}.config-primary{background:var(--accent);color:var(--bg);font-weight:750;border-color:var(--accent)}
+@media(max-width:760px){.config-summary{display:block}.config-actionbar{padding:10px;bottom:4px}.config-actionbar .source-actions{justify-content:flex-start}.config-actionbar button{font-size:12px;padding:7px 9px}.config-tabs button{font-size:12px}}
+@media(prefers-reduced-motion:reduce){.config-switch:before{transition:none}}
