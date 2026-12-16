@@ -95,7 +95,7 @@ c44c07a5df0851ecd7b2701331c52456f27536d9 identity_runtime.py
 3d0833ba530300f9d0ed68bb48f09194550e9e77 provider_ratings.py
 c09cc127883f4e3fd5de4b213d0a88cc585229a5 scripts/audit_universal_ratings.py
 cc920d7c0a428a44c5e733ebd1b54e5bcbc9ccac scripts/audit_final_cache.py
-0d87c9bd21f9811f1faedec53006ee90df091c04 .dockerignore
+435f315c2ebaddf8bd77297fa19c0e9dbcd3d20b .dockerignore
 HASHES
 python3 -B -c 'import pathlib,sys; [compile(p.read_bytes(),str(p),"exec") for p in pathlib.Path(sys.argv[1]).rglob("*.py")]' "$WORK/target"
 read -r -s -p "Trakt Client ID: " TRAKT_CLIENT_ID </dev/tty; echo
