@@ -24,7 +24,7 @@ jobs:
           python-version: '3.12'
       - name: Verify frozen rating and maintenance core
         run: |
-          test "$(git hash-object episode_ratings.py)" = 7354f22e14ebdad104ebbf40682bae462eaa8da7
+          test "$(git hash-object episode_ratings.py)" = 1bd1508e2eb7c562651d36ba355063a92bbf1d96
           test "$(git hash-object imdb_index_builder.py)" = d313cb3d116f418f92e5c345f752297cd0fd019a
           test "$(git hash-object refresh_scheduler.py)" = 4842b27b1a704f154eb8abc3124d4a2cb28047a3
           test "$(git hash-object imdb_native.cpp)" = d6ace29cd88fc9aa3395ab6b2956bbc5568102e5
@@ -47,7 +47,7 @@ jobs:
       - name: Validate Collection source hotfix rollback helper syntax
         run: bash -n scripts/deploy_collection_rebind_homedocker.sh
       - name: Validate beta deployment and refresh helpers
-        run: bash -n scripts/deploy_beta_homedocker.sh && bash -n scripts/install_imdb_refresh_homedocker.sh && bash -n scripts/deploy_stable_homedocker.sh && bash -n scripts/deploy_v1_homedocker.sh
+        run: bash -n scripts/deploy_beta_homedocker.sh && bash -n scripts/install_imdb_refresh_homedocker.sh && bash -n scripts/deploy_stable_homedocker.sh && bash -n scripts/deploy_v1_homedocker.sh && bash -n scripts/deploy_v101_homedocker.sh
       - name: Build self-contained image (no runtime test container)
         run: docker build -t homedocker-metadata-bridge:ci .
       - name: Validate Docker Compose (no real credentials)
