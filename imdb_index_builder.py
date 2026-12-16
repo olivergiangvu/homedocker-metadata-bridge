@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-only IMDb snapshot builder. Never runs on the metadata request path."""
+"""Offline IMDb snapshot builder. Never runs on the metadata request path."""
 import argparse
 import csv
 import datetime as dt
@@ -269,5 +269,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True)
     parser.add_argument("--compact-existing", action="store_true", help="compact current snapshot without downloads; preserve source age")
+    parser.add_argument("--low-priority", action="store_true")
     args = parser.parse_args()
+    if args.low_priority:
+        os.nice(15)
+        # BusyBox ionice is not guaranteed in every base image. Best effort only.
+        if shutil.which("ionice"):
+            import subprocess
+            subprocess.run(["ionice", "-c", "3", "-p", str(os.getpid())], check=False)
     refresh(args.output, compact_only=args.compact_existing)
