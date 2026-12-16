@@ -65,7 +65,7 @@ class DashboardTests(unittest.TestCase):
             with self.get("/ui/api/status") as response:
                 raw=response.read()
         data=json.loads(raw)
-        self.assertEqual(data["version"],"1.1.0-beta.2a")
+        self.assertEqual(data["version"],"1.1.0-beta.4")
         self.assertEqual(data["configuration"]["watch_state_owner"],"SH")
         self.assertEqual(set(data["cache"]).intersection(("raw","search","final")),{"raw","search","final"})
         self.assertNotIn(b"SECRET_SH",raw)
