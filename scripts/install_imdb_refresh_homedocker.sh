@@ -32,10 +32,10 @@ TimeoutStartSec=3h
 EOF
 cat > /etc/systemd/system/homedocker-imdb-index.timer <<'EOF'
 [Unit]
-Description=Daily HomeDocker IMDb index refresh
+Description=Twice-weekly HomeDocker IMDb index refresh
 
 [Timer]
-OnCalendar=*-*-* 04:20:00 Asia/Bangkok
+OnCalendar=Mon,Thu *-*-* 04:20:00 Asia/Bangkok
 RandomizedDelaySec=15m
 Persistent=false
 
