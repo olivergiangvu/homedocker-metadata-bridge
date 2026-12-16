@@ -384,7 +384,22 @@ def handler(bridge):
                 body=self.rfile.read(size)
                 if len(body)!=size:
                     return reply(400,{"error":"Incomplete request"})
-                result=store.change(json.loads(body))
+                action=json.loads(body)
+                if isinstance(action,dict) and action.get("action")=="apply":
+                    if not bridge.get("SOURCE_RESTART_ENABLED"):
+                        return reply(409,{"error":"Automatic activation unavailable in this runtime"})
+                    lock=store.prepare_apply(action.get("revision"))
+                    # Keep lock open through process exit, even if client disconnects.
+                    def restart(held=lock):
+                        os._exit(0)
+                    timer=threading.Timer(0.5,restart)
+                    timer.daemon=True
+                    try:
+                        reply(202,{"applying":True})
+                    finally:
+                        timer.start()
+                    return
+                result=store.change(action)
                 return reply(200,result)
             except source_config.ConfigError as exc:
                 return reply(400,{"error":str(exc)})
