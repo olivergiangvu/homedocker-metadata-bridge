@@ -38,7 +38,7 @@ jobs:
             # Keep the historical helper immutable; qualify the separate beta manifest.
             test "$(git hash-object scripts/deploy_v103_homedocker.sh)" = 9782b385a3038ad3d63813842fccc2d0b5c147c4
             helper=scripts/qualify_beta2_homedocker.sh
-            count=20
+            count=21
             bash -n "$helper"
           fi
           mapfile -t hashes < <(sed -n "/^done <<'HASHES'$/,/^HASHES$/{ /^done /d; /^HASHES$/d; p; }" "$helper")
