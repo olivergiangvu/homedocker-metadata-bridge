@@ -34,31 +34,71 @@ function renderRatings(root,d){const x=d.ratings,r=d.refresh,g=grid(root,"kpis")
 function renderSystem(root,d){const s=d.system,g=grid(root,"kpis");const a=kpi(g,"Container CPU",numeric(cpu)?cpu.toFixed(2)+"%":"—","Delta; one CPU = 100%");const b=kpi(g,"Working set estimate",mib(s.memory_working_set_estimate),"Memory.current minus inactive file");kpi(g,"Peak cgroup memory",mib(s.memory_peak),"Includes filesystem cache");kpi(g,"Process RSS",mib(s.process_rss),"Python process only");chart(a,history.cpu,"Container CPU history");chart(b,history.ram,"Working set MiB history");heading(root,"Runtime resources");const e=grid(root),m=card(e,"CPU & memory"),i=card(e,"Storage & I/O");row(m,"Cgroup memory current",mib(s.memory_current));row(m,"Memory hard limit",s.memory_limit==="max"?"None":s.memory_limit||"—");row(m,"CPU quota",s.cpu_limit?.startsWith("max ")?"None":s.cpu_limit||"—");row(m,"CPU total",numeric(s.cpu.usage_usec)?duration(s.cpu.usage_usec/1e6):"—");row(m,"Throttle events",num(s.cpu.nr_throttled));row(m,"OOM / OOM kills",num(s.memory_events.oom)+" / "+num(s.memory_events.oom_kill));row(m,"PIDs / limit",num(s.pids)+" / "+(s.pids_limit||"—"));row(i,"Data filesystem total",gib(s.disk?.total));row(i,"Data filesystem free",gib(s.disk?.free));table(i,["Device","Read","Written"],s.io.map(x=>[x.device,mib(x.read_bytes),mib(x.write_bytes)]));note(i,"Cumulative counters by reported block device. Stacked devices must not be summed as physical SSD writes.");note(m,"Docker restart count is not available inside this container without privileged Docker access.");heading(root,"Recent safe diagnostic events");const ev=card(root,"Latest upstream failures (max 40)");if(!d.events.length)note(ev,"No recorded upstream failures since process start.");else for(const x of [...d.events].reverse()){const item=el("div","event");add(item,el("time","",date(x.at)),el("span","warn",x.event));ev.append(item);}}
 function renderSettings(root,d){const f=d.configuration,g=grid(root),a=card(g,"Effective feature flags"),b=card(g,"Runtime policies");for(const [k,v] of [["Catalog passthrough",f.catalog_passthrough],["Chinese/HK English metadata",f.chinese_english],["Verified year hint",f.chinese_year],["Final response cache",f.final_cache],["IMDb episode ratings",f.ratings],["Automatic IMDb refresh",f.refresh]])row(a,k,yes(v),v?"ok":"");row(b,"Watch State owner",f.watch_state_owner);row(b,"Upstream timeout",num(f.upstream_timeout_seconds)+"s");row(b,"Catalog enrichment limit",num(f.enrich_limit));row(b,"Catalog workers",num(f.enrich_workers));row(b,"Raw TTL",num(f.raw_ttl_seconds)+"s");row(b,"Final TTL ceiling",num(f.final_ttl_seconds)+"s");const c=card(root,"Build & access");row(c,"Version",d.version);row(c,"Deployed revision marker",d.revision||"—");row(c,"Core addon API","Existing /manifest.json, /meta, /catalog");row(c,"Administration","Private listener; authenticated source changes");const p=el("p","note");const l=el("a","text-link","GitHub repository and documentation");l.href="https://github.com/olivergiangvu/homedocker-metadata-bridge";l.target="_blank";l.rel="noopener noreferrer";p.append(l);c.append(p);note(c,"Private manifests, URLs, override contents and environment secrets are intentionally omitted.");}
 
-let sourceState=null,sourceBusy=false,sourceMessage="",adminToken="";
+let sourceState=null,sourceBusy=false,sourceMessage="",adminToken="",sourceDraft=null,endpointDraft=null;
 function field(parent,label,value="",type="text",placeholder=""){
  const wrap=el("label","source-field");wrap.append(el("span","row-label",label));const inp=el("input");inp.type=type;inp.value=value;inp.placeholder=placeholder;inp.autocomplete="off";wrap.append(inp);parent.append(wrap);return inp;
 }
 function actionButton(parent,label,fn,cls=""){const b=el("button",cls,label);b.type="button";b.disabled=sourceBusy;b.addEventListener("click",fn);parent.append(b);return b;}
+async function fetchSources(){
+ const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),5000);
+ try{const r=await fetch("api/sources",{cache:"no-store",credentials:"same-origin",signal:ctl.signal});if(!r.ok)throw Error("Source configuration unavailable");return await r.json();}
+ finally{clearTimeout(timeout);}
+}
 async function loadSources(){
  if(sourceBusy)return;sourceBusy=true;sourceMessage="Loading source configuration…";
- try{const r=await fetch("api/sources",{cache:"no-store",credentials:"same-origin"});if(!r.ok)throw Error("Source configuration unavailable");sourceState=await r.json();sourceMessage="";}
+ try{sourceState=await fetchSources();sourceMessage="";}
  catch(e){sourceMessage=e.message;}finally{sourceBusy=false;if(page==="sources")renderSourcesPage();}
 }
 async function changeSource(payload){
  if(sourceBusy||!sourceState)return;
  if(!adminToken){sourceMessage="Enter the admin token first.";renderSourcesPage();return;}
- sourceBusy=true;sourceMessage="Validating and saving…";renderSourcesPage();
+ sourceBusy=true;sourceMessage=payload.action==="apply"?"Applying changes…":"Validating and saving draft…";renderSourcesPage();
  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),25000);
- try{const r=await fetch("api/sources",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+adminToken},body:JSON.stringify({...payload,revision:sourceState.revision}),signal:ctl.signal,credentials:"same-origin"});const v=await r.json();if(!r.ok)throw Error(v.error||"Source change rejected");sourceState=v;sourceMessage=v.pending_restart?"Saved. Restart container to activate source changes.":"Configuration saved.";}
- catch(e){sourceMessage=e.name==="AbortError"?"Request timed out; reload source configuration before retrying.":e.message;}finally{clearTimeout(timeout);sourceBusy=false;if(page==="sources")renderSourcesPage();}
+ try{
+  const r=await fetch("api/sources",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+adminToken},body:JSON.stringify({...payload,revision:sourceState.revision}),signal:ctl.signal,credentials:"same-origin"});
+  const v=await r.json();if(!r.ok)throw Error(v.error||"Source change rejected");
+  if(payload.action==="apply"){
+   const expected=sourceState.revision;
+   sourceMessage="Restarting application; waiting for active configuration…";renderSourcesPage();
+   let confirmed=false;
+   for(let i=0;i<20;i++){
+    await new Promise(resolve=>setTimeout(resolve,1500));
+    try{sourceState=await fetchSources();}catch(e){continue;}
+    if(sourceState.activation_error){sourceMessage="Activation failed. Previous active sources retained; review or discard the draft.";confirmed=true;break;}
+    if(!sourceState.pending_restart&&sourceState.active_revision===expected&&!sourceState.applying){sourceMessage="Changes active. The addon manifest is regenerated at the same URL. Refresh its manifest in AIOStreams if required.";confirmed=true;break;}
+   }
+   if(!confirmed)sourceMessage="Activation not yet confirmed. Use Refresh to check the actual active sources.";
+  }else{
+   sourceState=v;
+   if(["add","edit"].includes(payload.action))sourceDraft=null;
+   if(payload.action==="manifest")endpointDraft=null;
+   if(payload.action==="discard"){sourceDraft=null;endpointDraft=null;}
+   sourceMessage=v.pending_restart?"Draft saved. Apply changes when ready.":"Saved.";
+  }
+ }catch(e){sourceMessage=e.name==="AbortError"?"Request timed out; reload source configuration before retrying.":e.message;}
+ finally{clearTimeout(timeout);sourceBusy=false;if(page==="sources")renderSourcesPage();}
 }
-function sourceEditor(parent,source=null,primary=false){
- const form=card(parent,source?primary?"Replace primary source":"Edit secondary source":"Add secondary source");
- const name=field(form,"Name",source?.name||"");const url=field(form,"Manifest URL","","password",source?"Leave blank to retain current URL":"https://provider.example/…/manifest.json");
- note(form,primary?"Replacing the primary changes the metadata source, not external Watch State configuration. Exactly one primary remains.":"New sources contribute catalogs/search only unless they are the existing SH2 slot. Manifest tokens are never echoed.");
+function openEditor(source=null,primary=false){
+ sourceDraft={id:source?.id||null,primary,name:source?.name||"",url:""};sourceMessage="";renderSourcesPage();
+ document.getElementById("source-editor")?.scrollIntoView({block:"nearest"});
+}
+function sourceEditor(parent){
+ const draft=sourceDraft;
+ const form=card(parent,draft.id?draft.primary?"Edit primary source":"Edit secondary source":"Add secondary source");form.id="source-editor";
+ const name=field(form,"Name",draft.name);name.addEventListener("input",()=>draft.name=name.value);
+ const url=field(form,draft.id?"Replacement manifest URL (optional)":"Manifest URL",draft.url,"password",draft.id?"Unchanged unless a new URL is entered":"https://provider.example/…/manifest.json");
+ url.addEventListener("input",()=>draft.url=url.value);
+ const hint=el("p","note");form.append(hint);
+ note(form,draft.primary?"The primary cannot be removed. Changing its URL requires confirmation; Watch State is not migrated.":"New sources contribute catalog/search passthrough only. Existing SH2 retains verified enrichment. New origins require host approval.");
  const actions=el("div","source-actions");form.append(actions);
- actionButton(actions,"Cancel",()=>form.remove());
- actionButton(actions,"Save",()=>{if(!name.value.trim()||(!source&&!url.value.trim())){note(form,"Name and manifest URL are required.");return;}if(primary&&!window.confirm("Replace/edit the primary metadata source? Watch State is not migrated."))return;changeSource({action:source?"edit":"add",id:source?.id,name:name.value.trim(),url:url.value.trim(),confirm_primary:primary});},"primary-action");
+ actionButton(actions,"Cancel",()=>{sourceDraft=null;sourceMessage="";renderSourcesPage();});
+ actionButton(actions,"Validate & save draft",()=>{
+  const n=draft.name.trim(),u=draft.url.trim();
+  if(!n||(!draft.id&&!u)){hint.textContent="Name and manifest URL are required.";return;}
+  if(u){try{const parsed=new URL(u);if(!["http:","https:"].includes(parsed.protocol)||!parsed.pathname.endsWith("/manifest.json")||parsed.username||parsed.password||parsed.search||parsed.hash)throw Error();}catch(e){hint.textContent="Enter a valid HTTP(S) manifest URL ending in /manifest.json.";return;}}
+  if(draft.primary&&u&&!window.confirm("Replace the primary metadata source? Watch State is not migrated."))return;
+  changeSource({action:draft.id?"edit":"add",id:draft.id,name:n,url:u,confirm_primary:draft.primary});
+ },"primary-action");
 }
 async function copyManifest(input,feedback){
  try{if(!navigator.clipboard)throw Error();await navigator.clipboard.writeText(input.value);feedback.textContent="Copied to clipboard.";}
@@ -66,23 +106,38 @@ async function copyManifest(input,feedback){
 }
 function renderSourcesPage(){
  const root=$("content");root.replaceChildren();
- const auth=card(root,"Administrator access");const token=field(auth,"Admin token",adminToken,"password","Token from HomeDocker SSH");token.addEventListener("input",()=>{adminToken=token.value;});
- note(auth,"Token stays in this browser tab only. Source changes require the local SSH tunnel. Monitoring and manifest copy do not require authentication.");
- if(sourceMessage)root.append(el("p","source-message",sourceMessage));
- if(!sourceState){actionButton(root,"Load sources",loadSources);return;}
+ if(!sourceState){if(sourceMessage)root.append(el("p","source-message",sourceMessage));actionButton(root,"Load sources",loadSources);return;}
  const s=sourceState;
- if(s.pending_restart||s.activation_error){const pending=card(root,s.activation_error?"Activation failed — previous configuration retained":"Pending source changes");note(pending,"Active primary: "+s.active_primary.name+". Active secondaries: "+(s.active_secondary.filter(x=>x.enabled).map(x=>x.name).join(", ")||"None")+". Restart the existing container after saving, or discard pending changes. Do not restart while IMDb refresh is running.");actionButton(pending,"Discard pending changes",()=>{if(window.confirm("Discard all pending source changes?"))changeSource({action:"discard"});});}
- const manifest=card(root,"Aggregated addon manifest");
- const endpoint=field(manifest,"Addon base URL",s.addon_manifest?s.addon_manifest.replace(/\/manifest\.json$/,""):"","url","https://your-addon-host:18453");
- const actions=el("div","source-actions");manifest.append(actions);actionButton(actions,"Save URL",()=>changeSource({action:"manifest",url:endpoint.value.trim()}));
- const current=field(manifest,"Manifest URL",s.addon_manifest||"");current.readOnly=true;const feedback=el("p","note");manifest.append(feedback);
- if(s.addon_manifest)actionButton(actions,"Copy Manifest",()=>copyManifest(current,feedback),"primary-action");else note(manifest,"Set the reachable addon base URL, not the private management console address.");
+ const manifest=card(root,"Active addon manifest");
+ const current=field(manifest,"Manifest URL",s.addon_manifest||"");current.readOnly=true;const feedback=el("p","note");
+ const actions=el("div","source-actions");manifest.append(actions);
+ if(s.addon_manifest)actionButton(actions,"Copy Manifest",()=>copyManifest(current,feedback),"primary-action");
+ actionButton(actions,endpointDraft===null?"Endpoint settings":"Cancel settings",()=>{endpointDraft=endpointDraft===null?s.addon_manifest||"":null;renderSourcesPage();});
+ manifest.append(feedback);
+ note(manifest,s.manifest_configured?"The URL stays stable. The manifest content is generated from the active sources.":"Local addon endpoint only. Configure the reachable reverse-proxy URL before copying to another device.");
+ if(endpointDraft!==null){
+  const endpoint=field(manifest,"Reachable addon URL",endpointDraft,"url","https://your-addon-host:18453/manifest.json");
+  endpoint.addEventListener("input",()=>endpointDraft=endpoint.value);
+  actionButton(manifest,"Save endpoint",()=>changeSource({action:"manifest",url:endpointDraft.trim()}));
+ }
+ const auth=card(root,"Administrator access");const token=field(auth,"Admin token",adminToken,"password","Token from HomeDocker SSH");token.addEventListener("input",()=>{adminToken=token.value;});
+ note(auth,"Only needed to change settings. Token stays in this tab; use the SSH tunnel for writes.");
+ if(sourceMessage)root.append(el("p","source-message",sourceMessage));
+ if(s.pending_restart||s.activation_error||s.applying){
+  const pending=card(root,s.activation_error?"Activation failed — previous sources retained":s.applying?"Activation in progress":"Pending changes");
+  note(pending,"Active primary: "+s.active_primary.name+". Active secondaries: "+(s.active_secondary.filter(x=>x.enabled).map(x=>x.name).join(", ")||"None")+". The draft is not yet serving requests.");
+  const a=el("div","source-actions");pending.append(a);
+  actionButton(a,"Apply changes",()=>{if(window.confirm("Apply the saved draft? The existing container briefly restarts; IMDb refresh must be idle."))changeSource({action:"apply"});},"primary-action");
+  actionButton(a,"Discard draft",()=>{if(window.confirm("Discard all pending source changes?"))changeSource({action:"discard"});});
+ }
  heading(root,"Primary source");const p=card(root,s.primary.name);row(p,"Role","Primary · required","ok");row(p,"Approved origin",s.primary.origin);row(p,"Manifest URL","Hidden");note(p,"Canonical source. Cannot be disabled or deleted.");
- actionButton(p,"Edit primary",()=>sourceEditor(root,s.primary,true));
+ actionButton(p,"Edit",()=>openEditor(s.primary,true));
  heading(root,"Secondary sources");const g=grid(root);
- for(const x of s.secondary){const c=card(g,x.name);row(c,"Role","Secondary");row(c,"Capability",x.capability);row(c,"Origin",x.origin);row(c,"Status",x.enabled?"Enabled":"Disabled",x.enabled?"ok":"");const a=el("div","source-actions");c.append(a);actionButton(a,"Edit",()=>sourceEditor(root,x));actionButton(a,x.enabled?"Disable":"Enable",()=>changeSource({action:"toggle",id:x.id,enabled:!x.enabled}));actionButton(a,"Delete",()=>{if(window.confirm("Remove secondary source "+x.name+"?"))changeSource({action:"delete",id:x.id});},"danger-action");}
- if(s.secondary.length<s.max_secondary)actionButton(root,"+ Add secondary source",()=>sourceEditor(root),"primary-action");
- if(data&&!data.configuration.catalog_passthrough)note(root,"Catalog passthrough is disabled: generic secondary catalogs are not advertised until it is enabled in the existing private configuration.");note(root,"Sources are evaluated in configured order. New origins must be approved on the host before saving. Generic secondary sources do not replace primary identity or episode IDs.");
+ for(const x of s.secondary){const c=card(g,x.name);row(c,"Role","Secondary");row(c,"Capability",x.capability);row(c,"Origin",x.origin);row(c,"Draft status",x.enabled?"Enabled":"Disabled",x.enabled?"ok":"");const a=el("div","source-actions");c.append(a);actionButton(a,"Edit",()=>openEditor(x));actionButton(a,x.enabled?"Disable":"Enable",()=>changeSource({action:"toggle",id:x.id,enabled:!x.enabled}));actionButton(a,"Delete",()=>{if(window.confirm("Remove "+x.name+" from the draft? It remains active until Apply."))changeSource({action:"delete",id:x.id});},"danger-action");}
+ if(s.secondary.length<s.max_secondary)actionButton(root,"+ Add secondary source",()=>openEditor(),"primary-action");
+ if(sourceDraft)sourceEditor(root);
+ if(data&&!data.configuration.catalog_passthrough)note(root,"Catalog passthrough is disabled: generic secondary catalogs are not advertised.");
+ note(root,"Sources are evaluated in configured order. Changes do not replace primary identity or episode IDs.");
 }
 
 const renderers={overview:renderOverview,providers:renderProviders,cache:renderCache,ratings:renderRatings,system:renderSystem,settings:renderSettings};
