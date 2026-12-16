@@ -42,7 +42,7 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
-VERSION = "1.1.0-beta.5"
+VERSION = "1.1.0-beta.6"
 PROVIDER_RATINGS_ENABLED = os.getenv("PROVIDER_RATINGS_ENABLED", "0") == "1"
 TRAKT_CLIENT_ID = os.getenv("TRAKT_CLIENT_ID", "").strip()
 TMDB_API_KEY = os.getenv("TMDB_API_KEY", "").strip()
