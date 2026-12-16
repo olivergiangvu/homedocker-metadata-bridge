@@ -78,7 +78,9 @@ def status(path):
             built = dt.datetime.fromisoformat(info["built_at"])
             age = max(0, int((dt.datetime.now(dt.timezone.utc) - built).total_seconds()))
             return {"status": "ready", "age_seconds": age, "built_at": info["built_at"],
-                    "episode_rows": int(info["episode_rows"]), "schema": SCHEMA_VERSION}
+                    "episode_rows": int(info["episode_rows"]), "mapping_rows": int(info.get("mapping_rows", info["episode_rows"])),
+                    "rated_rows": int(info["rated_rows"]), "layout": info.get("layout", "full-v1"),
+                    "bytes": Path(path).stat().st_size, "schema": SCHEMA_VERSION}
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
         return {"status": "unavailable"}
 
