@@ -123,3 +123,21 @@ class RatingTests(unittest.TestCase):
     def test_invalid_ratings(self):
         for value in [None, True, "nan", "inf", -1, 0, 11, {}]:
             self.assertFalse(er.valid_rating(value))
+
+    def test_title_normalization_ampersand_and_spelling(self):
+        self.assertEqual(er.title_key("Lost & Found"), er.title_key("Lost and Found"))
+        self.assertEqual(er.title_key("Judgement Day"), er.title_key("Judgment Day"))
+        self.assertNotEqual(er.title_key("Lost Found"), er.title_key("Lost and Found"))
+
+    def test_verified_sopranos_alias_is_scoped_to_exact_identity(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt0705282","tt0141842",1,1,"Pilot","Pilot",1999,8.4,19623))
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt0000001","tt0000002",1,1,"Pilot","Pilot",1999,8.4,19623))
+        v = self.video(id="tt0141842:1:1", title="The Sopranos", released="1999-01-10")
+        self.assertEqual(self.check([v], parent="tt0141842")["added"], 1)
+        v = self.video(id="tt0000002:1:1", title="The Sopranos", released="1999-01-10")
+        self.assertEqual(self.check([v], parent="tt0000002")["unverified_title_year"], 1)
+        v = self.video(id="tt0141842:1:1", title="The Sopranos", released="2000-01-10")
+        self.assertEqual(self.check([v], parent="tt0141842")["year_conflict"], 1)
