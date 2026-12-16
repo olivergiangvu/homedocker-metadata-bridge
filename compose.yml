@@ -11,7 +11,6 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 64
-    mem_limit: 128m
     cpus: 1.00
     environment:
       SH_MANIFEST_URL: ${SH_MANIFEST_URL:?Set in .env}
