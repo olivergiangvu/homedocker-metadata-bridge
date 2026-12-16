@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Compare live candidate with v1.0.3; no persistent writes except temporary audit."""
+import collections
+import json
+import statistics
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+BASE="http://127.0.0.1:18123"
+SAMPLES={"tt22248376":38,"tt0388629":571,"tt9335498":29,"tt0988824":405}
+def get(path):
+    start=time.monotonic()
+    with urllib.request.urlopen(BASE+path,timeout=20) as res:
+        data=json.load(res)
+    return data,(time.monotonic()-start)*1000
+def rated(v):
+    try: return not isinstance(v.get("rating"),bool) and 0<float(v["rating"])<=10
+    except (KeyError,TypeError,ValueError): return False
+mode,path=sys.argv[1:]
+if mode=="baseline":
+    snap={}
+    for sid in SAMPLES:
+        snap[sid]=get("/meta/series/"+sid+".json")[0]["meta"]
+    Path(path).write_text(json.dumps(snap))
+else:
+    baseline=json.loads(Path(path).read_text())
+    total=collections.Counter()
+    for sid,expected in SAMPLES.items():
+        meta,cold=get("/meta/series/"+sid+".json")
+        v=meta["meta"]
+        old=baseline[sid]
+        counts=collections.Counter()
+        assert len(old["videos"])==len(v["videos"])
+        for a,b in zip(old["videos"],v["videos"]):
+            if rated(a):
+                assert a==b,"native rating changed"
+            elif rated(b):
+                assert b.get("ratingSource") in ("imdb","trakt","tmdb"),"source"
+                counts[b["ratingSource"]]+=1
+            for k in ("rating","ratingSource"):
+                if k in a:b[k]=a[k]
+                else:b.pop(k,None)
+        assert v==old,"non-rating parity"
+        # Re-fetch actual enriched response; verify warm parity and hit count.
+        first,_=get("/meta/series/"+sid+".json")
+        before=get("/cache/status")[0]["final"]["hits"]
+        ms=[]
+        for _ in range(5):
+            second,elapsed=get("/meta/series/"+sid+".json")
+            assert first==second,"warm parity"
+            ms.append(elapsed)
+        after=get("/cache/status")[0]["final"]["hits"]
+        added=sum(counts.values())
+        print("LIVE",sid,json.dumps(dict(counts,added=added,probe_expected=expected,
+                  cold_ms=round(cold,2),warm_median_ms=round(statistics.median(ms),2),
+                  cache_hits=after-before,non_rating_parity=True)),flush=True)
+        assert added>=expected,"coverage below qualified probe"
+        assert after-before>=5,"warm cache miss"
+        total.update(counts)
+    print("SUMMARY",json.dumps(dict(total,added=sum(total.values()))),flush=True)
