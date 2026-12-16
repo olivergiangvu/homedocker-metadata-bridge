@@ -26,6 +26,7 @@ def source(name):
             {"tconst": "tt1234568", "parentTconst": PARENT, "seasonNumber": "1", "episodeNumber": "2"},
             {"tconst": "tt1234569", "parentTconst": PARENT, "seasonNumber": "1", "episodeNumber": "3"},
             {"tconst": "tt1234570", "parentTconst": PARENT, "seasonNumber": "1", "episodeNumber": "3"},
+            {"tconst": "tt1234571", "parentTconst": PARENT, "seasonNumber": "1", "episodeNumber": "4"},
         ],
         "title.basics": [
             {"tconst": ident, "titleType": "tvEpisode", "primaryTitle": title, "originalTitle": title, "startYear": "2008"}
@@ -179,3 +180,52 @@ class RatingTests(unittest.TestCase):
         v = self.video()
         self.check([v], path=self.path.with_name("absent.sqlite"))
         self.assertNotIn("ratingSource", v)
+
+    def test_compact_builder_retains_rated_and_ambiguity_siblings_only(self):
+        with sqlite3.connect(self.path) as db:
+            ids = {r[0] for r in db.execute("SELECT episode_id FROM episodes")}
+        self.assertEqual(ids, {EP,"tt1234568","tt1234569","tt1234570"})
+        status = er.status(self.path)
+        self.assertEqual(status["mapping_rows"], 5)
+        self.assertEqual(status["episode_rows"], 4)
+        self.assertEqual(status["rated_rows"], 3)
+        self.assertEqual(status["layout"], builder.LAYOUT)
+
+    def test_compact_existing_preserves_ratings_and_original_age(self):
+        # Convert fixture to the old full layout and add an unrelated unrated row.
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO episodes(episode_id,parent_id,season,episode) VALUES (?,?,?,?)",
+                       ("tt1234571", PARENT, 1, 4))
+            db.execute("UPDATE index_info SET value='5' WHERE key='episode_rows'")
+            db.execute("DELETE FROM index_info WHERE key IN ('layout','mapping_rows')")
+        before = er.status(self.path)
+        target = self.path.with_name("compact.sqlite")
+        builder.compact_db(self.path, target)
+        after = er.status(target)
+        self.assertEqual(after["built_at"], before["built_at"])
+        self.assertEqual(after["mapping_rows"], 5)
+        self.assertEqual(after["episode_rows"], 4)
+        self.assertEqual(after["rated_rows"], before["rated_rows"])
+        self.assertEqual(after["layout"], builder.LAYOUT)
+        v = self.video()
+        self.assertEqual(self.check([v], path=target)["added"], 1)
+        v = self.video(id=PARENT+":1:3", episode=3, title="Third")
+        self.assertEqual(self.check([v], path=target)["missing_or_ambiguous_pair"], 1)
+        v = self.video(id=PARENT+":1:2", episode=2, title="Second")
+        self.assertEqual(er.enrich({"videos":[v]}, PARENT, target, min_votes=1, today=TODAY)["added"], 1)
+
+    def test_compact_refresh_is_idempotent(self):
+        before = self.path.read_bytes()
+        with patch.object(builder, "compact_db") as mock:
+            builder.refresh(self.path, compact_only=True)
+            mock.assert_not_called()
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_compaction_failure_preserves_live_snapshot(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM index_info WHERE key='layout'")
+        before = self.path.read_bytes()
+        with patch.object(builder, "COMPACT_MIN_FREE", 0), patch.object(builder, "compact_db", side_effect=RuntimeError("failure")):
+            with self.assertRaises(RuntimeError):
+                builder.refresh(self.path, compact_only=True)
+        self.assertEqual(before, self.path.read_bytes())
