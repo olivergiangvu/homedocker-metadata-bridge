@@ -148,6 +148,123 @@ class BridgeTest(unittest.TestCase):
         with urllib.request.urlopen(self.url + path) as resp:
             return json.load(resp)
 
+    def test_raw_cache_bytes_and_mutation_isolation(self):
+        cache = self.bridge.Cache(max_bytes=70, max_items=3)
+        original = {"a": ["x" * 20]}
+        cache.put("one", original, 60)
+        original["a"][0] = "modified"
+        item = cache.get("one")
+        self.assertEqual(item, {"a": ["x" * 20]})
+        item["a"][0] = "changed"
+        self.assertEqual(cache.get("one"), {"a": ["x" * 20]})
+        cache.put("two", {"b": "y" * 35}, 60)
+        self.assertIsNone(cache.get("one"))
+        self.assertLessEqual(cache.stats()["bytes"], 70)
+        self.assertEqual(cache.stats()["evictions"], 1)
+
+    def test_raw_manifest_index_expires_and_preserves_bytes(self):
+        cache = self.bridge.Cache(max_bytes=1024)
+        key = ("sh", "manifest.json", "")
+        cache.put(key, {"catalogs": [{"type": "series", "id": "x"}]}, 60)
+        self.assertTrue(cache.catalog_contains(key, "series", "x"))
+        self.assertFalse(cache.catalog_contains(key, "movie", "x"))
+        with patch.object(self.bridge.time, "monotonic", return_value=10**20):
+            self.assertIsNone(cache.catalog_contains(key, "series", "x"))
+        self.assertEqual(cache.stats()["bytes"], 0)
+
+    def test_final_cache_hit_and_dependency_expiry(self):
+        b = self.bridge
+        cache = b.Cache(4096, 8)
+        import time
+        def build(_):
+            b.trace_dependency(time.monotonic() + 20)
+            return 200, {"meta": {"id": SERIES_ID, "videos": [{"id": SERIES_ID+":1:1", "rating": 9.1}]}}
+        with patch.object(b, "FINAL_CACHE", cache), patch.object(b, "FINAL_CACHE_ENABLED", True), patch.object(b, "build_series_detail", side_effect=build) as build_mock:
+            a = b.series_detail_response(SERIES_ID)
+            self.assertEqual(a, b.series_detail_response(SERIES_ID))
+            self.assertEqual(build_mock.call_count, 1)
+            _, expires = cache.get_entry(b.final_key(SERIES_ID))
+            self.assertLessEqual(expires - time.monotonic(), 20)
+            self.assertEqual(json.loads(a[1])["meta"]["videos"][0]["rating"], 9.1)
+
+    def test_final_cache_skips_failed_and_stream_payloads(self):
+        b = self.bridge
+        import time
+        def failed(_):
+            b.trace_dependency(time.monotonic() + 60)
+            b.trace_dependency(None)
+            return 200, {"meta": {"id": SERIES_ID}}
+        def stream(_):
+            b.trace_dependency(time.monotonic() + 60)
+            return 200, {"meta": {"id": SERIES_ID, "videos": [{"streams": [{"url": "https://example.invalid"}]}]}}
+        for fn in (failed, stream):
+            with patch.object(b, "FINAL_CACHE", b.Cache(4096, 8)), patch.object(b, "FINAL_CACHE_ENABLED", True), patch.object(b, "build_series_detail", side_effect=fn) as mock:
+                b.series_detail_response(SERIES_ID)
+                b.series_detail_response(SERIES_ID)
+                self.assertEqual(mock.call_count, 2)
+                self.assertEqual(b.FINAL_CACHE.stats()["entries"], 0)
+
+    def test_final_cache_invalidates_on_index_or_override_generation(self):
+        b = self.bridge
+        import time
+        def build(_):
+            b.trace_dependency(time.monotonic() + 60)
+            return 200, {"meta": {"id": SERIES_ID}}
+        with tempfile.TemporaryDirectory() as td:
+            index = Path(td) / "index.sqlite"
+            index.write_bytes(b"first")
+            overrides = Path(td) / "overrides.json"
+            overrides.write_text("{}")
+            with patch.object(b, "FINAL_CACHE", b.Cache(4096, 8)), patch.object(b, "FINAL_CACHE_ENABLED", True), patch.object(b, "EPISODE_RATINGS_ENABLED", True), patch.object(b, "EPISODE_RATINGS_PATH", str(index)), patch.object(b, "OVERRIDES_FILE", overrides), patch.object(b, "build_series_detail", side_effect=build) as mock:
+                b.series_detail_response(SERIES_ID)
+                b.series_detail_response(SERIES_ID)
+                self.assertEqual(mock.call_count, 1)
+                new = Path(td) / "new.sqlite"
+                new.write_bytes(b"second")
+                new.replace(index)
+                b.series_detail_response(SERIES_ID)
+                self.assertEqual(mock.call_count, 2)
+                overrides.write_text('{"changed": true}')
+                b.series_detail_response(SERIES_ID)
+                self.assertEqual(mock.call_count, 3)
+
+    def test_final_single_flight(self):
+        b = self.bridge
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        started = threading.Event()
+        release = threading.Event()
+        def build(_):
+            started.set()
+            if not release.wait(3):
+                raise RuntimeError("test release timed out")
+            b.trace_dependency(time.monotonic() + 60)
+            return 200, {"meta": {"id": SERIES_ID}}
+        with patch.object(b, "FINAL_CACHE", b.Cache(4096, 8)), patch.object(b, "FINAL_CACHE_ENABLED", True), patch.object(b, "build_series_detail", side_effect=build) as mock:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                first = pool.submit(b.series_detail_response, SERIES_ID)
+                self.assertTrue(started.wait(3))
+                others = [pool.submit(b.series_detail_response, SERIES_ID) for _ in range(3)]
+                release.set()
+                self.assertTrue(all(f.result(3) == first.result(3) for f in others))
+            self.assertEqual(mock.call_count, 1)
+            self.assertFalse(b.FINAL_FLIGHTS)
+
+    def test_final_cache_disabled_preserves_output(self):
+        b = self.bridge
+        with patch.object(b, "FINAL_CACHE_ENABLED", False), patch.object(b, "build_series_detail", return_value=(200, {"meta": {"id": SERIES_ID}})) as mock:
+            self.assertEqual(b.series_detail_response(SERIES_ID), b.series_detail_response(SERIES_ID))
+            self.assertEqual(mock.call_count, 2)
+
+    def test_final_cache_real_http_parity(self):
+        b = self.bridge
+        with patch.object(b, "FINAL_CACHE", b.Cache(1024*1024, 8)), patch.object(b, "FINAL_CACHE_ENABLED", True):
+            first = self.get("/meta/series/"+SERIES_ID+".json")
+            self.assertEqual(first, self.get("/meta/series/"+SERIES_ID+".json"))
+            self.assertEqual(b.FINAL_CACHE.stats()["entries"], 1)
+            with patch.object(b, "FINAL_CACHE_ENABLED", False):
+                self.assertEqual(first, self.get("/meta/series/"+SERIES_ID+".json"))
+
     def test_manifest_exposes_no_watch_state(self):
         m = self.get("/manifest.json")
         self.assertFalse(any(isinstance(x, str) and x == "watch_state" or isinstance(x, dict) and x.get("name") == "watch_state" for x in m["resources"]))
@@ -749,7 +866,7 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(payload["meta"]["videos"][0]["id"], "tmdb:331912:1:4")
         self.assertEqual(payload["meta"]["videos"][0]["released"], "2026-09-10T00:00:00Z")
         self.assertEqual(series["name"], "Cause of Death")
-        self.assertEqual(manifest["version"], "0.5.0-beta.1")
+        self.assertEqual(manifest["version"], "0.5.0-beta.2")
         self.assertFalse(any(r == "watch_state" for r in manifest["resources"]))
 
     def test_year_hint_off_or_conflicting_is_unchanged(self):
@@ -804,8 +921,8 @@ class BridgeTest(unittest.TestCase):
                 manifest = self.get("/manifest.json")
                 health = self.get("/health")
             self.assertEqual(manifest["id"], "com.homedocker.metadata-bridge")
-            self.assertEqual(manifest["version"], "0.5.0-beta.1")
-            self.assertEqual(health["version"], "0.5.0-beta.1")
+            self.assertEqual(manifest["version"], "0.5.0-beta.2")
+            self.assertEqual(health["version"], "0.5.0-beta.2")
             self.assertEqual(any(isinstance(r, dict)
                 and r.get("name") == "meta" and r.get("idPrefixes") == ["tch:"]
                 for r in manifest["resources"]), english)
