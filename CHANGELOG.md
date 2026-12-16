@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 — On-demand multi-provider episode ratings (release candidate)
+
+- Whole-show Trakt identity matching, local IMDb priority, Trakt and conditional TMDB episode-rating fallback. Preserve native ratings, canonical episodes and Watch State ownership.
+- Bounded two-worker admission, transient cache recovery, 2 MiB final-entry ceiling within existing cache budget; no additional container or database.
+- Unified Web UI configuration: private credential tests/replacement, draft/apply/discard, persistent JSON and synchronized runtime.env, owner-confirmed beta.5 persistence and client acceptance.
+- Accepted beta.4: +1,042 ratings, 474/474 core, 336/336 generic, owner-confirmed client acceptance. Stable packaging retains the matching engine unchanged. See [release notes](docs/releases/v1.1.0.md); final stable-image activation and explicit publication approval remain separate.
+
 ## 1.0.3 — Anime and localized episode ratings (candidate)
 
 - Separate anime rating enrichment from metadata mixing; retain SH episode structure on series and anime routes. For anime without explicit episode IDs require an exact composite plus named title or reviewed alias; no generic-number-only fallback.
