@@ -1,10 +1,10 @@
 # Changelog
 
-## 1.0.2 — Universal episode rating candidate (unreleased)
+## 1.0.2 — Universal IMDb Episode Rating Stable (2026-12-16)
 
 - Generalize generic episode matching across series and localized numbering formats using matching IMDb parent/composite IDs, unique season/episode slots and matching release year. Preserve the stricter existing Doctor X evidence, explicit episode ID and native rating paths; reject conflicting or ambiguous identities.
 - Retain the owner-approved minimum IMDb votes default of 20; explicit deployment overrides remain respected. No index schema, refresh scheduler, network, catalog/search or Watch State change. Existing IMDb snapshot is reused.
-- Add regression fixtures and bounded live generic-title coverage audit. Stable promotion requires successful CI and live acceptance; no claim of universal coverage when upstream IDs, year or episode ordering cannot be verified.
+- Add regression fixtures and bounded live generic-title coverage audit. Live acceptance: 336/336 sampled generic ratings (previously 12/336), 474/474 core episodes, 9.22 ms warm median, 32.52 MiB RAM snapshot, no OOM/restarts. See [release notes](docs/releases/v1.0.2.md). No claim of universal coverage when upstream IDs, year or episode ordering cannot be verified.
 
 ## 1.0.0 — First Major Stable (2026-12-16)
 
