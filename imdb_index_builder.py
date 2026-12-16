@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import time
 import urllib.request
@@ -228,28 +229,102 @@ def build_db(path, source=tsv, min_rows=100000, canaries=CANARIES):
         db.commit()
         stage_log("title candidates", phase, title_count)
         del title_filter
-        phase = time.monotonic()
-        db.execute("CREATE INDEX episodes_parent_pair ON episodes(parent_id,season,episode)")
-        rated = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL").fetchone()[0]
-        verified = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL AND title IS NOT NULL AND year IS NOT NULL").fetchone()[0]
-        print(f"rated={rated:,} rated_with_title_year={verified:,}", flush=True)
-        if rated < min_rows or verified < min_rows or verified < rated * 0.75:
-            raise ValueError("rating/title join unexpectedly incomplete")
-        for parent, ident in canaries:
-            row = db.execute("SELECT parent_id,season,episode,rating,votes,title,year FROM episodes WHERE episode_id=?", (ident,)).fetchone()
-            if not row or row[:3] != (parent, 1, 1) or not valid_rating(row[3]) or row[4] < 20 or not row[5] or not row[6]:
-                raise ValueError("IMDb canary validation failed")
-        db.executemany("INSERT INTO index_info VALUES (?,?)", [
-            ("built_at", dt.datetime.now(dt.timezone.utc).isoformat()),
-            ("episode_rows", str(stored)), ("mapping_rows", str(total)), ("layout", LAYOUT), ("rated_rows", str(rated)),
-            ("verified_rows", str(verified)), ("source", "IMDb official non-commercial datasets")])
-        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-        db.commit()
-        db.execute("VACUUM")
-        if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
-            raise ValueError("SQLite integrity check failed")
-        stage_log("index/validation", phase, stored)
+        rated, verified = validate_index(db, total, stored, min_rows, canaries)
+
     print(f"index built in {time.monotonic()-started:.1f}s; bytes={path.stat().st_size:,}", flush=True)
+    return total, rated, verified
+
+
+def validate_index(db, total, stored, min_rows, canaries):
+    phase = time.monotonic()
+    db.execute("CREATE INDEX episodes_parent_pair ON episodes(parent_id,season,episode)")
+    rated = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL").fetchone()[0]
+    verified = db.execute("SELECT count(*) FROM episodes WHERE rating IS NOT NULL AND title IS NOT NULL AND year IS NOT NULL").fetchone()[0]
+    print(f"rated={rated:,} rated_with_title_year={verified:,}", flush=True)
+    if rated < min_rows or verified < min_rows or verified < rated * 0.75:
+        raise ValueError("rating/title join unexpectedly incomplete")
+    for parent, ident in canaries:
+        row = db.execute("SELECT parent_id,season,episode,rating,votes,title,year FROM episodes WHERE episode_id=?", (ident,)).fetchone()
+        if not row or row[:3] != (parent, 1, 1) or not valid_rating(row[3]) or row[4] < 20 or not row[5] or not row[6]:
+            raise ValueError("IMDb canary validation failed")
+    db.executemany("INSERT INTO index_info VALUES (?,?)", [
+        ("built_at", dt.datetime.now(dt.timezone.utc).isoformat()),
+        ("episode_rows", str(stored)), ("mapping_rows", str(total)), ("layout", LAYOUT), ("rated_rows", str(rated)),
+        ("verified_rows", str(verified)), ("source", "IMDb official non-commercial datasets")])
+    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    db.commit()
+    db.execute("VACUUM")
+    if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+        raise ValueError("SQLite integrity check failed")
+    stage_log("index/validation", phase, stored)
+    return rated, verified
+
+
+NATIVE = Path(__file__).with_name("imdb-native")
+
+
+def native_phase(path, phase, stream, binary, file_input=False):
+    """Run the compiled scanner against the unpublished snapshot only."""
+    command = [str(binary), phase, str(path)]
+    if file_input:
+        result = subprocess.run(command, stdin=stream, stdout=subprocess.PIPE, check=True)
+        return int(result.stdout.strip())
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        try:
+            shutil.copyfileobj(stream, child.stdin, length=256 * 1024)
+            child.stdin.close()
+            output = child.stdout.read()
+            if child.wait() != 0:
+                raise RuntimeError("native import failed: " + phase)
+            return int(output.strip())
+        except BaseException:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+            raise
+
+
+def build_native_db(path, opener=open_dataset, binary=NATIVE, min_rows=100000, canaries=CANARIES):
+    started = time.monotonic()
+    def prepare(db):
+        db.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; "
+                         "PRAGMA temp_store=FILE; PRAGMA cache_size=-16384;")
+    with closing(sqlite3.connect(path)) as db:
+        prepare(db)
+        db.executescript(SCHEMA + RAW_RATINGS_SCHEMA.replace("TEMP TABLE", "TABLE"))
+    with opener("title.ratings") as stream:
+        raw_count = native_phase(path, "ratings", stream, binary)
+    if raw_count < min_rows:
+        raise ValueError("ratings dataset unexpectedly small")
+    with tempfile.TemporaryFile(dir=path.parent) as spool:
+        phase = time.monotonic()
+        with opener("title.episode") as stream:
+            shutil.copyfileobj(stream, spool, length=1024 * 1024)
+        print(f"episode compressed spool bytes={spool.tell():,} seconds={time.monotonic()-phase:.1f}", flush=True)
+        spool.flush()
+        spool.seek(0)
+        total = native_phase(path, "rated", spool, binary, file_input=True)
+        if total < min_rows:
+            raise ValueError("episode dataset unexpectedly small")
+        with closing(sqlite3.connect(path)) as db:
+            prepare(db)
+            db.executescript("CREATE TABLE rated_pairs(parent_id TEXT,season INTEGER,episode INTEGER,"
+                             "PRIMARY KEY(parent_id,season,episode)) WITHOUT ROWID;"
+                             "INSERT OR IGNORE INTO rated_pairs SELECT parent_id,season,episode FROM episodes;")
+        spool.seek(0)
+        if native_phase(path, "siblings", spool, binary, file_input=True) != total:
+            raise ValueError("episode replay count changed")
+    with closing(sqlite3.connect(path)) as db:
+        prepare(db)
+        db.executescript("DROP TABLE rated_pairs; DROP TABLE raw_ratings;")
+        stored = db.execute("SELECT count(*) FROM episodes").fetchone()[0]
+    print(f"compact stored rows={stored:,}; removed unrated-only mappings={total-stored:,}", flush=True)
+    with opener("title.basics") as stream:
+        native_phase(path, "titles", stream, binary)
+    with closing(sqlite3.connect(path)) as db:
+        prepare(db)
+        rated, verified = validate_index(db, total, stored, min_rows, canaries)
+    print(f"native index built in {time.monotonic()-started:.1f}s; bytes={path.stat().st_size:,}", flush=True)
     return total, rated, verified
 
 
@@ -341,7 +416,8 @@ def refresh(target, compact_only=False):
         os.close(fd)
         temp = Path(name)
         try:
-            counts = compact_db(target, temp) if compact_only else build_db(temp)
+            counts = (compact_db(target, temp) if compact_only else
+                      build_native_db(temp) if NATIVE.is_file() else build_db(temp))
             if previous and any(new < old * 0.8 for new, old in zip(counts, previous)):
                 raise ValueError("snapshot coverage dropped by more than 20%; preserve previous index")
             temp.chmod(0o644)
@@ -368,6 +444,5 @@ if __name__ == "__main__":
         os.nice(10)
         # BusyBox ionice is not guaranteed in every base image. Best effort only.
         if shutil.which("ionice"):
-            import subprocess
             subprocess.run(["ionice", "-c", "2", "-n", "7", "-p", str(os.getpid())], check=False)
     refresh(args.output, compact_only=args.compact_existing)
