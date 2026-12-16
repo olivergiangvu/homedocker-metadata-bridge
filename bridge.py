@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import episode_ratings
 import refresh_scheduler
+import dashboard
 
 LOG = logging.getLogger("metadata-bridge")
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -33,7 +34,7 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
-VERSION = "0.5.0"
+VERSION = "1.0.0"
 REFRESH_ENABLED = os.getenv("IMDB_REFRESH_ENABLED", "1").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_ENABLED = os.getenv("EPISODE_RATINGS_ENABLED", "0").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_PATH = os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")
@@ -188,15 +189,19 @@ class SearchCache:
         with self.lock:
             item = self.data.get(key)
             if item is None:
+                dashboard.count_search("misses")
                 return None
 
             expires, body = item
             if expires <= time.monotonic():
                 self.size -= len(body)
                 del self.data[key]
+                dashboard.count_search("expired")
+                dashboard.count_search("misses")
                 return None
 
             self.data.move_to_end(key)
+            dashboard.count_search("hits")
 
         return json.loads(body)
 
@@ -226,6 +231,7 @@ class SearchCache:
                     last=False
                 )
                 self.size -= len(removed)
+                dashboard.count_search("evictions")
 
 SEARCH_CACHE = SearchCache()
 SEARCH_FLIGHTS = {}
@@ -248,6 +254,7 @@ def is_search_path(path):
 
 
 
+@dashboard.track_raw
 def _fetch_raw(provider, path, query, key):
     """Fetch once; immutable bytes may be shared safely by concurrent callers."""
     global RAW_FETCHES
@@ -334,6 +341,7 @@ def _request_json(provider, path, query=""):
     url = BASES[provider] + "/" + path.lstrip("/")
     if query:
         url += "?" + query
+    observed = None
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
@@ -350,11 +358,15 @@ def _request_json(provider, path, query=""):
             if isinstance(items, list):
                 SEARCH_CACHE.put(key, result, 1800 if items else 300)
             LOG.info("Search provider=%s cache=MISS ms=%d", provider, (time.monotonic()-started)*1000)
+            observed = result
             return result
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as ex:
         LOG.warning("Upstream unavailable/invalid: %s, route=%s, error=%s", provider,
                     path.split("/")[0], ex.__class__.__name__)
         return None
+    finally:
+        dashboard.provider_result(provider, path, started, observed)
+
 
 
 def request_json(provider, path, query=""):
@@ -372,6 +384,7 @@ def request_json(provider, path, query=""):
             SEARCH_FLIGHTS[key] = future
 
     if not leader:
+        dashboard.count_search("joined")
         LOG.info("Search provider=%s flight=JOIN", provider)
         return copy.deepcopy(future.result())
 
@@ -688,6 +701,7 @@ def series_meta(media_type, media_id):
     if tvdb and not sh:
         sh = probe_other("sh", media_type, media_id, tvdb)
     if sh and tvdb and not strongly_same_series(sh, tvdb):
+        dashboard.observe_enrichment(identity_mismatch=1)
         LOG.info("Identity mismatch: preserving SH without mixed metadata")
         tvdb = None
     result, origin = pick_series_meta(media_id, sh, tvdb)
@@ -734,6 +748,7 @@ def series_meta(media_type, media_id):
                 aliases.append(alias)
         if aliases:
             result["aliases"] = aliases[:100]
+    dashboard.observe_enrichment(series_changed=changed)
     LOG.info("Unified series served provider=%s enriched_or_added=%d", origin, changed)
     return result, origin, changed
 
@@ -762,6 +777,7 @@ def enrich_movie_logo(payload, media_id):
         return payload
     result = copy.deepcopy(payload)
     result["meta"]["logo"] = candidate["logo"]
+    dashboard.observe_enrichment(movie_logos=1)
     LOG.info("Movie missing ClearLogo enriched from verified SH2 identity")
     return result
 
@@ -966,6 +982,7 @@ def rebind_collection_sources(payload, provider):
             target.pop("addonId", None)
         changed += 1
     if changed or unresolved:
+        dashboard.observe_enrichment(collection_rebound=changed, collection_unresolved=unresolved)
         LOG.info("Collection catalog references rebound=%d unresolved=%d",
                  changed, unresolved)
     return updated if updated is not None else payload
@@ -1039,6 +1056,7 @@ def passthrough_catalog(provider, media_type, catalog_id, extra=""):
         if updated is None:
             updated = copy.deepcopy(source)
         updated["metas"][i]["logo"] = logo
+        dashboard.observe_enrichment(catalog_logos=1)
     return updated if updated is not None else source
 
 
@@ -1167,12 +1185,15 @@ def chinese_catalog_english_meta(media_type, media_id):
             hints = dict(hints) if isinstance(hints, dict) else {}
             hints["defaultVideoId"] = imdb_id or "tmdb:" + tmdb_id
             out_meta["behaviorHints"] = hints
+        dashboard.observe_enrichment(localization_served=1)
         LOG.info("Chinese Catalog English meta served type=%s via SH", media_type)
         return output
+    dashboard.observe_enrichment(localization_rejected=1)
     LOG.info("Chinese Catalog English meta unavailable/identity mismatch type=%s", media_type)
     return None
 
 
+@dashboard.track_manifest
 def manifest():
     sh = request_json("sh", "manifest.json") or {}
     tvdb = request_json("tvdb", "manifest.json") or {}
@@ -1257,6 +1278,9 @@ def enrich_series_detail(meta, media_id):
     if re.fullmatch(r"tt[0-9]+", media_id) and media_id != imdb_id:
         return
     stats = episode_ratings.enrich(meta, imdb_id, EPISODE_RATINGS_PATH, EPISODE_RATINGS_MIN_VOTES)
+    dashboard.observe_enrichment(ratings_added=stats["added"], ratings_native=stats["native"],
+        ratings_rejected=sum(v for k,v in stats.items() if k not in ("added","native","index_unavailable")),
+        index_unavailable=stats["index_unavailable"])
     LOG.info("Episode ratings added=%d native=%d rejected=%d index_unavailable=%d",
              stats["added"], stats["native"], sum(v for k, v in stats.items()
              if k not in ("added", "native", "index_unavailable")), stats["index_unavailable"])
@@ -1369,6 +1393,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_bytes(status, encode_json(obj))
 
     def send_bytes(self, status, data):
+        self._dashboard_status = status
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "public, max-age=60")
@@ -1376,6 +1401,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    @dashboard.track_request
     def do_GET(self):
         route = urllib.parse.urlsplit(self.path).path
         if route == "/health":
@@ -1462,6 +1488,7 @@ def main():
             sys.exit(2)
     LOG.info("Ready host=%s port=%s, SH watch_state untouched", HOST, PORT)
     server = BridgeHTTPServer((HOST, PORT), Handler)
+    dashboard.start(globals())
     if EPISODE_RATINGS_ENABLED and REFRESH_ENABLED:
         refresh_scheduler.start(EPISODE_RATINGS_PATH)
     server.serve_forever(poll_interval=0.5)
