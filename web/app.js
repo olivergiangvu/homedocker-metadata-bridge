@@ -140,9 +140,95 @@ function renderSourcesPage(){
  note(root,"Sources are evaluated in configured order. Changes do not replace primary identity or episode IDs.");
 }
 
+// Configuration editor deliberately does not re-render during status polling.
+let configState=null,configBusy=false,configMessage="";
+const configFlags={
+ CATALOG_PASSTHROUGH_ENABLED:"Catalog passthrough",
+ CHINESE_CATALOG_ENGLISH_META_ENABLED:"Chinese/HK English metadata",
+ CHINESE_CATALOG_TITLE_YEAR_ENABLED:"Verified year hint",
+ EPISODE_RATINGS_ENABLED:"Local IMDb episode ratings",
+ IMDB_REFRESH_ENABLED:"Automatic IMDb refresh",
+ FINAL_CACHE_ENABLED:"Final response cache",
+ PROVIDER_RATINGS_ENABLED:"On-demand provider ratings"
+};
+const configNumbers={
+ UPSTREAM_TIMEOUT:["Upstream timeout (seconds)",1,15],
+ CACHE_ITEMS:["Raw cache entry limit",32,512],
+ META_TTL_SECONDS:["Raw metadata TTL (seconds)",30,7200],
+ SEARCH_TTL_SECONDS:["Search TTL (seconds)",15,1800],
+ CATALOG_ENRICH_LIMIT:["Catalog enrichment limit",0,24],
+ CATALOG_ENRICH_WORKERS:["Catalog enrichment workers",1,6]
+};
+async function fetchConfig(){
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),5000);
+ try{const r=await fetch("api/configuration",{cache:"no-store",credentials:"same-origin",signal:ctl.signal});if(!r.ok)throw Error("Managed configuration unavailable");return await r.json();}
+ finally{clearTimeout(timer);}
+}
+async function loadConfig(){
+ if(configBusy)return;
+ configBusy=true;configMessage="Loading configuration…";
+ try{configState=await fetchConfig();configMessage="";}catch(e){configMessage=e.message;}finally{configBusy=false;if(page==="settings")renderSettingsPage();}
+}
+async function applyConfig(settings){
+ if(configBusy||!configState)return;
+ if(!adminToken){configMessage="Enter the admin token first.";renderSettingsPage();return;}
+ if(!window.confirm("Save these settings to the persistent runtime environment and restart the existing service?"))return;
+ configBusy=true;configMessage="Validating configuration…";renderSettingsPage();
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),25000);
+ try{
+  const r=await fetch("api/configuration",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+adminToken},body:JSON.stringify({action:"apply",revision:configState.revision,settings}),signal:ctl.signal,credentials:"same-origin"});
+  const v=await r.json();if(!r.ok)throw Error(v.error||"Configuration rejected");
+  const expected=v.expected_revision;configMessage="Restarting and checking active settings…";if(page==="settings")renderSettingsPage();
+  let confirmed=false;
+  for(let i=0;i<20;i++){
+   await new Promise(resolve=>setTimeout(resolve,1500));
+   try{configState=await fetchConfig();}catch(e){continue;}
+   if(configState.revision===expected&&!configState.applying){confirmed=true;break;}
+  }
+  configMessage=confirmed?"Active configuration saved to runtime.env.":"Activation not confirmed; refresh and inspect status.";
+ }catch(e){configMessage=e.name==="AbortError"?"Request timed out; refresh to check activation before retrying.":e.message;}
+ finally{clearTimeout(timer);configBusy=false;if(page==="settings")renderSettingsPage();}
+}
+function renderSettingsPage(){
+ const root=$("content");root.replaceChildren();
+ const managed=card(root,"Managed configuration");
+ note(managed,"Web UI is the source of truth. Changes persist in ratings-data/runtime.env. The host .env is bootstrap only. Infrastructure, paths and IMDb index policy remain host-managed.");
+ const auth=field(managed,"Admin token",adminToken,"password","Token from SSH tunnel");auth.addEventListener("input",()=>{adminToken=auth.value;});
+ note(managed,"Secrets are never returned to the browser. Use the SSH tunnel for changes; LAN monitoring remains read-only.");
+ if(configMessage)managed.append(el("p","source-message",configMessage));
+ if(!configState){actionButton(managed,"Load configuration",loadConfig);return;}
+ row(managed,"Persistent file",configState.managed_file,"ok");
+ row(managed,"Active revision",configState.revision.slice(0,12));
+ const inputs={},secrets={};
+ const gridFlags=grid(root),flags=card(gridFlags,"Features"),limits=card(gridFlags,"Runtime tuning");
+ for(const [k,label] of Object.entries(configFlags)){
+  const wrap=el("label","source-field");const input=el("input");input.type="checkbox";input.checked=configState.settings[k]==="1";input.disabled=configBusy;wrap.append(el("span","row-label",label),input);flags.append(wrap);inputs[k]=input;
+ }
+ for(const [k,[label,min,max]] of Object.entries(configNumbers)){
+  const input=field(limits,label,configState.settings[k],"number");input.min=min;input.max=max;input.step=1;input.disabled=configBusy;inputs[k]=input;
+ }
+ const credentials=card(root,"Provider credentials");
+ for(const [k,label] of [["TRAKT_CLIENT_ID","Trakt Client ID"],["TMDB_API_KEY","TMDB API key / token"]]){
+  row(credentials,label,configState.credentials[k]?"Configured":"Not configured",configState.credentials[k]?"ok":"");
+  const input=field(credentials,"Replacement "+label,"","password","Blank keeps existing value");input.disabled=configBusy;
+  const wrap=el("label","source-field"),clear=el("input");clear.type="checkbox";clear.disabled=configBusy;wrap.append(el("span","row-label","Remove stored "+label),clear);credentials.append(wrap);secrets[k]={input,clear};
+ }
+ note(credentials,"Changed credentials are validated with the provider before saving. TMDB is optional.");
+ const actions=el("div","source-actions");root.append(actions);
+ const apply=actionButton(actions,"Save & Apply",()=>{
+  const patch={};for(const [k,input] of Object.entries(inputs))patch[k]=input.type==="checkbox"?(input.checked?"1":"0"):input.value;
+  for(const [k,{input,clear}] of Object.entries(secrets)){
+   if(clear.checked)patch[k]="";else if(input.value.trim())patch[k]=input.value.trim();
+  }
+  applyConfig(patch);
+ },"primary-action");apply.disabled=configBusy||configState.applying;
+ const refresh=actionButton(actions,"Reload / discard unsaved edits",loadConfig);refresh.disabled=configBusy;
+ if(data)renderSettings(root,data);
+}
+
 const renderers={overview:renderOverview,providers:renderProviders,cache:renderCache,ratings:renderRatings,system:renderSystem,settings:renderSettings};
-function render(){if(page==="sources")return;if(!data)return;const root=$("content");root.replaceChildren();renderers[page](root,data);}
-function setPage(p){page=p;for(const b of document.querySelectorAll("[data-page]")){if(b.dataset.page===p)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("page-title").textContent=pages[p][0];$("page-subtitle").textContent=pages[p][1];if(p==="sources"){renderSourcesPage();loadSources();}else render();}
+function render(){if(page==="sources"||page==="settings")return;if(!data)return;const root=$("content");root.replaceChildren();renderers[page](root,data);}
+function setPage(p){page=p;for(const b of document.querySelectorAll("[data-page]")){if(b.dataset.page===p)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("page-title").textContent=pages[p][0];$("page-subtitle").textContent=pages[p][1];if(p==="sources"){renderSourcesPage();loadSources();}else if(p==="settings"){renderSettingsPage();loadConfig();}else render();}
 function schedule(){clearTimeout(timer);if(!document.hidden)timer=setTimeout(load,failures?Math.min(60000,10000*2**Math.min(failures,3)):10000);}
 async function load(){clearTimeout(timer);if(active||document.hidden)return;active=true;$("reload").disabled=true;const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),6000);try{const response=await fetch("api/status",{cache:"no-store",credentials:"same-origin",signal:ctl.signal});if(!response.ok)throw Error("Unavailable");const d=await response.json();if(!d.system||!d.cache||!d.providers)throw Error("Invalid snapshot");const n=d.system.cpu.usage_usec;
 if(last&&d.uptime_seconds>=last.uptime&&d.timestamp>last.timestamp&&numeric(n)&&numeric(last.cpu)&&n>=last.cpu){cpu=(n-last.cpu)/(d.timestamp-last.timestamp)/10000;history.cpu.push(cpu);if(history.cpu.length>60)history.cpu.shift();}else cpu=null;
@@ -151,7 +237,7 @@ last={timestamp:d.timestamp,cpu:n,uptime:d.uptime_seconds};if(numeric(d.system.m
 data=d;render();failures=0;$("connection").textContent="● Live snapshot · auto-update every 10 seconds while visible";$("connection").className="connection";$("side-dot").className="dot ok";$("side-status").textContent="Connected · v"+d.version;$("updated").textContent="Updated "+date(d.timestamp);
 }catch(e){failures++;$("connection").className="connection bad";$("connection").textContent=data?"Connection lost · showing last successful snapshot":"Monitoring unavailable · retrying";$("side-dot").className="dot bad";$("side-status").textContent="Disconnected";}finally{clearTimeout(timeout);active=false;$("reload").disabled=false;schedule();}}
 document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>setPage(b.dataset.page)));
-$("reload").addEventListener("click",()=>page==="sources"?loadSources():load());
+$("reload").addEventListener("click",()=>page==="sources"?loadSources():page==="settings"?loadConfig():load());
 // Auto deliberately removes the override: CSS tracks system changes live.
 const themeKey="metadata-aggregator.theme";
 const themeModes=["system","light","dark"];
