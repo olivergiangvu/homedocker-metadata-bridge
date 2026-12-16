@@ -91,7 +91,7 @@ ca21ec9a747c27843c3550932e15b6eb1b1b9e1e web/icon.svg
 aab6e5250b1e95afcb539e59c92fe4835966d148 identity_worker.py
 fe909e224b9ba8ba63ed5b2d5d6c4a20df7482aa identity_snapshot.py
 c44c07a5df0851ecd7b2701331c52456f27536d9 identity_runtime.py
-6b2fd37bb2e32d894f0265ab6b23732d5ca62231 scripts/audit_beta2_runtime.py
+c20f10a2ee671d42d4f9bfb3cbabe3edef4f2874 scripts/audit_beta2_runtime.py
 c09cc127883f4e3fd5de4b213d0a88cc585229a5 scripts/audit_universal_ratings.py
 73917eb1c4af5a984e087326986a4db2a45257ed scripts/audit_beta2_anime.py
 0d87c9bd21f9811f1faedec53006ee90df091c04 .dockerignore
@@ -179,8 +179,12 @@ results=[json.load(open(p)) for p in sys.argv[1:]]
 for r in results:
     print("PERFORMANCE",r["mode"],"repeated median",r["warm_median_ms"],
           "core median",r["core_warm_median_ms"],"confirmed cache hit median",r["confirmed_hit_median_ms"])
-if any(r["warm_median_ms"]>=10 for r in results):
-    print("PERFORMANCE REVIEW REQUIRED; target unchanged (<10ms)")
+latency_ok=all(r["warm_median_ms"]<10 for r in results)
+large_ok=all(r["series"]["tt0388629"]["repeat_hits"]==7 and
+             r["series"]["tt0388629"]["repeat_misses"]==0 for r in results)
+print("LARGE SERIES CACHE", "PASS" if large_ok else "REVIEW (global counters may include other clients)")
+if not latency_ok or not large_ok:
+    print("PERFORMANCE REVIEW REQUIRED; target unchanged (<10ms); large-series cache confirmation required")
     raise SystemExit(3)
 PY
 if [[ "$PERF_RC" == 0 ]]; then
