@@ -1,4 +1,4 @@
-"""Read-only, loopback-only observability console. No provider requests or data writes."""
+"""Loopback observability and authenticated source configuration; polling is read-only."""
 import functools
 import json
 import logging
@@ -11,6 +11,7 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+import source_config
 
 START = time.monotonic()
 LOCK = threading.Lock()
@@ -23,6 +24,13 @@ SEARCH = {"hits":0,"misses":0,"expired":0,"evictions":0,"joined":0}
 ENRICH = {k:0 for k in ("ratings_added","ratings_native","ratings_rejected","index_unavailable","series_changed","identity_mismatch","movie_logos","catalog_logos","collection_rebound","collection_unresolved","localization_served","localization_rejected")}
 EVENTS = deque(maxlen=40)
 MANIFEST = {"catalogs":None,"searches":None,"observed_at":None}
+
+
+def register_sources(bases):
+    with LOCK:
+        for k in bases:
+            if k not in PROVIDERS:
+                PROVIDERS[k]={"ok":0,"errors":0,"last_at":None,"last_ok":None,"last_ms":None,"catalogs":None,"searches":None}
 
 
 def count_search(key):
@@ -325,6 +333,14 @@ def handler(bridge):
                 self.send_header("Content-Length","0")
                 self.end_headers()
                 return
+            if path=="/ui/api/sources":
+                store=bridge.get("SOURCE_STORE")
+                if store is None:
+                    return self.send(503,b'{"error":"Source management unavailable"}',"application/json")
+                try:
+                    return self.send(200,json.dumps(store.view(),separators=(",",":")).encode(),"application/json")
+                except (OSError,ValueError):
+                    return self.send(503,b'{"error":"Source configuration unavailable"}',"application/json")
             if path=="/ui/api/status":
                 try:
                     self.send(200,json.dumps(snapshot(bridge),separators=(",",":"),allow_nan=False).encode(),"application/json; charset=utf-8")
@@ -338,6 +354,35 @@ def handler(bridge):
                 except OSError: return self.send(503,b"UI asset unavailable","text/plain")
                 return self.send(200,body,kind)
             self.send(404,b"Not found","text/plain")
+        def do_POST(self):
+            if urlsplit(self.path).path!="/ui/api/sources":
+                return self.send_error(501)
+            def reply(code,obj):
+                return self.send(code,json.dumps(obj,separators=(",",":")).encode(),"application/json")
+            if self.headers.get("Host","").lower() not in ("127.0.0.1:18124","localhost:18124"):
+                return reply(403,{"error":"Private console"})
+            # Mutations only from a trusted loopback browser origin (SSH tunnel).
+            # LAN Homer proxy remains read-only. No cookie or ambient auth.
+            if self.headers.get("Origin") not in ("http://127.0.0.1:18124","http://localhost:18124"):
+                return reply(403,{"error":"Use the SSH tunnel for source changes"})
+            store=bridge.get("SOURCE_STORE")
+            if store is None or not store.authorized(self.headers.get("Authorization")):
+                return reply(401,{"error":"Admin token required"})
+            if self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/json":
+                return reply(400,{"error":"JSON body required"})
+            try:
+                size=int(self.headers.get("Content-Length","0"))
+                if not 0<size<=16384:
+                    return reply(413,{"error":"Invalid request size"})
+                body=self.rfile.read(size)
+                if len(body)!=size:
+                    return reply(400,{"error":"Incomplete request"})
+                result=store.change(json.loads(body))
+                return reply(200,result)
+            except source_config.ConfigError as exc:
+                return reply(400,{"error":str(exc)})
+            except (OSError,ValueError,TypeError):
+                return reply(400,{"error":"Source change rejected"})
     return ConsoleHandler
 
 
