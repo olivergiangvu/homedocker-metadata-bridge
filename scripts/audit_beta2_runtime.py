@@ -10,6 +10,7 @@ import math
 import statistics
 import time
 import urllib.request
+import urllib.parse
 from pathlib import Path
 
 BASE="http://127.0.0.1:18123"
@@ -55,6 +56,39 @@ def validate_state(mode):
         assert not s["identity"]["trakt_enabled"]
     return s,(s["ratings"]["built_at"],source["active_revision"])
 
+def catalog_probes(catalogs):
+    # Keep the sample bounded. Use advertised IDs, never guess source routes.
+    def candidates(search):
+        for c in catalogs:
+            if c.get("type")!="series":
+                continue
+            extra=c.get("extra") or []
+            if any(e.get("isRequired") and e.get("name")!="search" for e in extra):
+                continue
+            if any(e.get("name")=="search" for e in extra)!=search:
+                continue
+            yield c
+    result={}
+    for kind,search in (("catalog",False),("search",True)):
+        for c in list(candidates(search))[:3]:
+            route="/catalog/series/"+urllib.parse.quote(c["id"],safe="-_.")
+            route+=("/search="+urllib.parse.quote("Breaking Bad",safe="") if search else "")+".json"
+            payload,elapsed=get(route)
+            metas=payload.get("metas")
+            assert isinstance(metas,list),("invalid catalog payload",kind)
+            if not metas:
+                continue
+            assert all(isinstance(x,dict) and isinstance(x.get("id"),str) for x in metas)
+            # Compare ordered result identities, not volatile artwork/descriptions.
+            contract=[(x["id"],x.get("type")) for x in metas]
+            result[kind]={"descriptor":digest(c),"identities":digest(contract),
+                          "count":len(metas),"first_ms":round(elapsed,3)}
+            break
+        if kind not in result:
+            raise RuntimeError("no nonempty bounded "+kind+" sample")
+    print("CATALOG/SEARCH",json.dumps({k:{"count":v["count"],"first_ms":v["first_ms"]} for k,v in result.items()}),flush=True)
+    return result
+
 def probe(mode):
     before,state=validate_state(mode)
     manifest,_=get("/manifest.json")
@@ -65,6 +99,7 @@ def probe(mode):
     # A candidate must advertise its own version; all other manifest fields must agree.
     manifest_contract={k:v for k,v in manifest.items() if k!="version"}
     result={"mode":mode,"state":state,"manifest":digest(manifest_contract),"series":{}}
+    result["catalog_search"]=catalog_probes(catalogs)
     all_warm=[]
     for sid in SAMPLES:
         path="/meta/series/"+sid+".json"
@@ -113,6 +148,9 @@ def probe(mode):
     after,state2=validate_state(mode)
     assert state2==state
     ident=after.get("identity",{})
+    events=after["system"].get("memory_events") or {}
+    assert not events.get("oom",0) and not events.get("oom_kill",0)
+    assert after["system"].get("pids",0)<=64
     if mode=="on":
         assert ident.get("completed",0)>0
         assert not ident.get("failed",0)
@@ -128,6 +166,9 @@ def probe(mode):
 def compare(b,a):
     assert b["state"]==a["state"],"source or DB snapshot changed"
     assert b["manifest"]==a["manifest"],"manifest changed"
+    for kind in ("catalog","search"):
+        for field in ("descriptor","identities","count"):
+            assert b["catalog_search"][kind][field]==a["catalog_search"][kind][field],("catalog/search parity",kind,field)
     assert b["series"].keys()==a["series"].keys()
     for sid,x in a["series"].items():
         assert x["hash"]==b["series"][sid]["hash"],("cross-phase parity changed",sid)
