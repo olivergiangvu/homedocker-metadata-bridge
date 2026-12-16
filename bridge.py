@@ -35,7 +35,7 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
-VERSION = "1.0.3"
+VERSION = "1.1.0-beta.2a"
 REFRESH_ENABLED = os.getenv("IMDB_REFRESH_ENABLED", "1").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_ENABLED = os.getenv("EPISODE_RATINGS_ENABLED", "0").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_PATH = os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")
@@ -51,7 +51,9 @@ CATALOG_ENRICH_LIMIT = max(0, min(24, int(os.getenv("CATALOG_ENRICH_LIMIT", "12"
 CATALOG_ENRICH_WORKERS = max(1, min(6, int(os.getenv("CATALOG_ENRICH_WORKERS", "4"))))
 # Payload budgets, not process RSS limits. No preload or new worker threads.
 RAW_CACHE_BYTES = 12 * 1024 * 1024
-FINAL_CACHE_BYTES = 8 * 1024 * 1024
+IDENTITY_SHADOW_ENABLED = os.getenv("IDENTITY_SHADOW_ENABLED", "0") == "1" and EPISODE_RATINGS_ENABLED and EPISODE_RATINGS_MIN_VOTES >= 20
+# Reserve 1.5 MiB from the final layer only when the shadow feature is on.
+FINAL_CACHE_BYTES = (8 * 1024 * 1024) - (1536 * 1024 if IDENTITY_SHADOW_ENABLED else 0)
 FINAL_CACHE_TTL = 300
 FINAL_CACHE_MAX_ENTRY = 1024 * 1024
 FINAL_CACHE_ENABLED = os.getenv("FINAL_CACHE_ENABLED", "1").lower() in ("1", "true", "yes")
@@ -73,6 +75,8 @@ def validated_base(manifest_url):
 BASES = {"sh": validated_base(SH), "tvdb": validated_base(SH2)}
 SOURCE_STORE = None
 SOURCE_RESTART_ENABLED = False
+IDENTITY_RUNTIME = None
+IDENTITY_SOURCE_REVISION = None
 
 
 class Cache:
@@ -1343,6 +1347,28 @@ def safe_final_payload(payload):
     return isinstance(videos, list) and not any(isinstance(v, dict) and v.get("streams") for v in videos)
 
 
+def identity_generation():
+    return (IDENTITY_SOURCE_REVISION, file_generation(OVERRIDES_FILE),
+            file_generation(EPISODE_RATINGS_PATH), time.strftime("%Y-%m-%d", time.gmtime()))
+
+
+def identity_status():
+    if IDENTITY_RUNTIME is None:
+        return {"enabled": False, "mode": "disabled", "trakt_enabled": False, "ratings_applied": 0}
+    return IDENTITY_RUNTIME.snapshot()
+
+
+def offer_identity_shadow(media_id, payload, key, ttl):
+    if IDENTITY_RUNTIME is None or not re.fullmatch(r"tt[0-9]+", media_id):
+        return
+    try:
+        IDENTITY_RUNTIME.submit(media_id, payload.get("meta"),
+                                (IDENTITY_SOURCE_REVISION, *key[-3:]), ttl)
+    except Exception:
+        # Shadow diagnostics must never break a metadata response.
+        return
+
+
 def compute_final(media_id, key):
     trace = {"failed": False, "deadline": float("inf"), "count": 0}
     previous = getattr(DETAIL_TRACE, "value", None)
@@ -1355,6 +1381,8 @@ def compute_final(media_id, key):
                 and len(body) <= FINAL_CACHE_MAX_ENTRY and safe_final_payload(payload)
                 and key == final_key(media_id)):
             FINAL_CACHE.put(key, None, ttl, body=body)
+            if IDENTITY_RUNTIME is not None:
+                offer_identity_shadow(media_id, payload, key, ttl)
         return status, body
     finally:
         DETAIL_TRACE.value = previous
@@ -1496,7 +1524,7 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
 def main():
     # Runtime reads SQLite; the optional scheduler writes only to the data volume.
-    global SOURCE_STORE, BASES, SOURCE_RESTART_ENABLED
+    global SOURCE_STORE, BASES, SOURCE_RESTART_ENABLED, IDENTITY_RUNTIME, IDENTITY_SOURCE_REVISION
     SOURCE_STORE = source_config.Store(Path(EPISODE_RATINGS_PATH).parent, SH, SH2)
     SOURCE_STORE.initialize_admin()
     SOURCE_STORE.activate_pending()
@@ -1513,10 +1541,25 @@ def main():
     LOG.info("Ready host=%s port=%s, SH watch_state untouched", HOST, PORT)
     server = BridgeHTTPServer((HOST, PORT), Handler)
     SOURCE_RESTART_ENABLED = True
+    if IDENTITY_SHADOW_ENABLED and FINAL_CACHE_ENABLED:
+        try:
+            import identity_runtime
+            from identity_snapshot import read_local_rows
+            IDENTITY_SOURCE_REVISION = source_config.fingerprint(SOURCE_STORE.active)
+            IDENTITY_RUNTIME = identity_runtime.RuntimeShadow(identity_generation,
+                lambda sid: read_local_rows(EPISODE_RATINGS_PATH, sid), EPISODE_RATINGS_MIN_VOTES)
+            IDENTITY_RUNTIME.start()
+        except Exception:
+            IDENTITY_RUNTIME = None
+            LOG.warning("Identity shadow unavailable; metadata remains unchanged")
     dashboard.start(globals())
     if EPISODE_RATINGS_ENABLED and REFRESH_ENABLED:
         refresh_scheduler.start(EPISODE_RATINGS_PATH)
-    server.serve_forever(poll_interval=0.5)
+    try:
+        server.serve_forever(poll_interval=0.5)
+    finally:
+        if IDENTITY_RUNTIME is not None:
+            IDENTITY_RUNTIME.close(2)
 
 
 if __name__ == "__main__":
