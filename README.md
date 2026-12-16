@@ -2,15 +2,15 @@
 
 One self-hosted metadata layer for AIOStreams: a canonical primary source, verified supplementary enrichment, bounded caching, local IMDb episode ratings and a private management console. No custom AIOStreams build, stream replacement or Watch State writes.
 
-[![Stable](https://img.shields.io/badge/Stable-v1.0.0-blue)](https://github.com/olivergiangvu/homedocker-metadata-bridge/releases/tag/v1.0.0) [![CI](https://github.com/olivergiangvu/homedocker-metadata-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/olivergiangvu/homedocker-metadata-bridge/actions/workflows/ci.yml)
+[![Stable](https://img.shields.io/badge/Stable-v1.0.2-blue)](https://github.com/olivergiangvu/homedocker-metadata-bridge/releases/tag/v1.0.2) [![CI](https://github.com/olivergiangvu/homedocker-metadata-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/olivergiangvu/homedocker-metadata-bridge/actions/workflows/ci.yml)
 
-[Installation](docs/INSTALL.md) · [Usage and configuration](docs/USER-GUIDE.md) · [Release notes](docs/releases/v1.0.0.md) · [Changelog](CHANGELOG.md)
+[Installation](docs/INSTALL.md) · [Usage and configuration](docs/USER-GUIDE.md) · [Release notes](docs/releases/v1.0.2.md) · [Changelog](CHANGELOG.md)
 
 ## Features
 
 - Exactly one primary, initially SH; existing SH2 retains verified identity-based enrichment. Additional secondary sources contribute catalog/search passthrough, not arbitrary metadata or episode merging.
 - Missing artwork, verified series details, optional catalog mirroring and Chinese/HK English metadata/year hints.
-- Bounded raw, search and final response caches; local compact SQLite IMDb ratings with native C++ weekly refresh and persisted retries.
+- Bounded raw, search and final response caches; local compact SQLite IMDb ratings (20-vote minimum, verified generic episode matching) with native C++ weekly refresh and persisted retries.
 - Seven-page responsive console: Overview, Providers & Catalogs, Cache & Performance, IMDb & Refresh, System & Diagnostics, Sources & Manifest, Configuration. Auto/Light/Dark theme.
 - Copy the active aggregate manifest; authenticated source add/edit/enable/disable/delete, explicit draft/apply and stable source IDs. No Docker socket or additional runtime service.
 
@@ -19,7 +19,7 @@ One self-hosted metadata layer for AIOStreams: a canonical primary source, verif
 Linux, Docker Compose, existing AIOStreams and two working AIOMetadata manifest URLs are required for initial setup. Preserve complete private profile paths.
 
 ```bash
-git clone --branch v1.0.0 https://github.com/olivergiangvu/homedocker-metadata-bridge.git
+git clone --branch v1.0.2 https://github.com/olivergiangvu/homedocker-metadata-bridge.git
 cd homedocker-metadata-bridge
 cp .env.example .env
 chmod 600 .env

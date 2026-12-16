@@ -18,6 +18,71 @@ MAX_SERIES_ROWS = 20000
 TITLE_ALIASES = {("tt0141842", 1, 1, "tt0705282", 1999): ("the sopranos", "pilot")}
 
 
+# Reviewed generic-title mapping: Doctor X: Mafia in White (2026).
+# The local index and independent episode guide agree on all 12 aired slots.
+# Only identity evidence is fixed; scores and votes always come from SQLite.
+GENERIC_EPISODE_MAP = {
+    ("tt39328047", 1, i): (eid, "2026-" + date)
+    for i, (eid, date) in enumerate((
+        ("tt39378379", "10-09"), ("tt45597123", "10-10"),
+        ("tt45597125", "10-16"), ("tt45597126", "10-17"),
+        ("tt45597128", "10-23"), ("tt45597130", "10-24"),
+        ("tt45597132", "10-30"), ("tt45597134", "10-31"),
+        ("tt45597137", "11-06"), ("tt45597138", "11-07"),
+        ("tt45597143", "11-13"), ("tt45597147", "11-14"),
+    ), 1)
+}
+
+
+# Generic titles encode a slot, not an episode name. Match the whole title
+# and never infer a number from descriptive titles such as "Part 2: The End".
+_GENERIC_PREFIX = r"(?:episode|ep|part|chapter|folge|episodio|episódio|épisode|tập|odcinek|серия|эпизод)"
+_GENERIC_PATTERNS = (
+    (re.compile(r"^" + _GENERIC_PREFIX + r"\.?\s*#?\s*([0-9]{1,8})\s*[.x]\s*([0-9]{1,8})$"), True),
+    (re.compile(r"^s\s*([0-9]{1,8})\s*e\s*([0-9]{1,8})$"), True),
+    (re.compile(r"^" + _GENERIC_PREFIX + r"\.?\s*#?\s*([0-9]{1,8})$"), False),
+    (re.compile(r"^第\s*([0-9]{1,8})\s*[集話话回]$"), False),
+    (re.compile(r"^(?:제\s*)?([0-9]{1,8})\s*화$"), False),
+)
+
+
+def generic_slot(value):
+    if not isinstance(value, str):
+        return None
+    title = unicodedata.normalize("NFKC", value).strip().casefold()
+    for pattern, has_season in _GENERIC_PATTERNS:
+        match = pattern.fullmatch(title)
+        if match:
+            numbers = tuple(map(int, match.groups()))
+            return numbers if has_season else (None, numbers[0])
+    return None
+
+
+def slot_agrees(slot, p):
+    return slot is not None and slot[1] == p[1] and slot[0] in (None, p[0])
+
+
+def verified_generic_episode(series_id, p, video, released, row):
+    # Parent/pair uniqueness and explicit ID conflicts are checked by enrich.
+    # A composite ID must independently agree with the supplied slot; a
+    # generic title alone (or an opaque provider ID) is insufficient.
+    if video.get("id") != f"{series_id}:{p[0]}:{p[1]}" or row["year"] != released.year:
+        return False
+    upstream = generic_slot(video.get("title") or video.get("name"))
+    if not slot_agrees(upstream, p):
+        return False
+    known = [slot for slot in (generic_slot(row["title"]), generic_slot(row["original_title"]))
+             if slot is not None]
+    if not known or not all(slot_agrees(slot, p) for slot in known):
+        return False
+    # Keep existing independently reviewed date/episode-ID evidence stricter
+    # for its known slots; all other series use the general rule above.
+    expected = GENERIC_EPISODE_MAP.get((series_id, *p))
+    if expected is not None and expected != (row["episode_id"], released.isoformat()):
+        return False
+    return True
+
+
 def valid_rating(value):
     if isinstance(value, bool):
         return False
@@ -44,7 +109,7 @@ def title_key(value):
     words = re.findall(r"[^\W_]+", normalized)
     words = ["judgment" if word == "judgement" else word for word in words]
     result = " ".join(words)
-    if not result or GENERIC.fullmatch(result) or result.isdecimal() or result in ("untitled", "tba", "tbd"):
+    if not result or generic_slot(value) is not None or GENERIC.fullmatch(result) or result.isdecimal() or result in ("untitled", "tba", "tbd"):
         return ""
     return result
 
@@ -161,7 +226,8 @@ def enrich(meta, series_id, path, min_votes=20, today=None):
                 known = (title_key(row["title"]), title_key(row["original_title"]))
                 alias = TITLE_ALIASES.get((series_id, *p, row["episode_id"], row["year"]))
                 alias_ok = bool(alias and key == alias[0] and alias[1] in known)
-                if not key or row["year"] is None or (key not in known and not alias_ok):
+                generic_ok = verified_generic_episode(series_id, p, v, released, row)
+                if not generic_ok and (not key or row["year"] is None or (key not in known and not alias_ok)):
                     stats["unverified_title_year"] += 1
                     continue
             if not valid_rating(row["rating"]) or row["votes"] is None or row["votes"] < min_votes:

@@ -358,3 +358,170 @@ class RatingTests(unittest.TestCase):
         raw = gzip.compress(b"tconst\taverageRating\tnumVotes\ntt0959621\t9.1\t88702\n")
         with self.assertRaises((RuntimeError, subprocess.CalledProcessError, BrokenPipeError)):
             builder.native_phase(target, "ratings", io.BytesIO(raw[:-6]), binary)
+
+
+class DoctorXGenericRatingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "index.sqlite"
+        self.sid = "tt39328047"
+        self.rows = [
+            ("tt39378379","10-09",8.1,316), ("tt45597123","10-10",8.3,277),
+            ("tt45597125","10-16",8.1,228), ("tt45597126","10-17",8.0,227),
+            ("tt45597128","10-23",8.5,221), ("tt45597130","10-24",7.5,219),
+            ("tt45597132","10-30",7.2,176), ("tt45597134","10-31",7.6,159),
+            ("tt45597137","11-06",8.4,154), ("tt45597138","11-07",8.8,166),
+            ("tt45597143","11-13",7.9,139), ("tt45597147","11-14",6.5,122),
+        ]
+        with sqlite3.connect(self.path) as db:
+            db.execute("PRAGMA user_version=1")
+            db.execute("CREATE TABLE episodes (episode_id TEXT PRIMARY KEY,parent_id TEXT,season INTEGER,episode INTEGER,title TEXT,original_title TEXT,year INTEGER,rating REAL,votes INTEGER)")
+            for i,(eid,day,rating,votes) in enumerate(self.rows,1):
+                db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                           (eid,self.sid,1,i,f"Episode #1.{i}",f"Episode #1.{i}",2026,rating,votes))
+
+    def video(self,i=5,**kw):
+        return dict({"id":f"{self.sid}:1:{i}","season":1,"episode":i,
+                     "title":f"Episode {i}","released":"2026-"+self.rows[i-1][1]+"T11:00:00Z"},**kw)
+
+    def enrich(self,vs, sid=None):
+        return er.enrich({"videos":vs},sid or self.sid,self.path,today=TODAY)
+
+    def test_all_twelve_and_only_rating_fields_change(self):
+        vs=[self.video(i) for i in range(1,13)]
+        before=copy.deepcopy(vs)
+        self.assertEqual(self.enrich(vs)["added"],12)
+        for v,original,row in zip(vs,before,self.rows):
+            self.assertEqual(v.pop("rating"),row[2])
+            self.assertEqual(v.pop("ratingSource"),"imdb")
+            self.assertEqual(v,original)
+
+    def test_generic_mismatch_rejected(self):
+        for kw in ({"title":"Episode 6"},{"released":"2026-10-24"},
+                   {"id":"unverified"},{"id":"tt39328047:1:6"},
+                   {"ids":{"imdb":"tt9999999"}},{"available":False},
+                   {"released":"2027-10-23"}):
+            with self.subTest(kw=kw):
+                v=self.video(**kw)
+                self.assertEqual(self.enrich([v])["added"],0)
+                self.assertNotIn("rating",v)
+
+    def test_unreviewed_series_generic_slot_supported(self):
+        other="tt9999999"
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt9999998",other,1,5,"Episode #1.5","Episode #1.5",2026,8.5,221))
+        v = self.video(id=other+":1:5")
+        self.assertEqual(self.enrich([v],other)["added"],1)
+        self.assertEqual((v["rating"],v["ratingSource"]),(8.5,"imdb"))
+
+    def test_database_identity_change_rejected(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET episode_id='tt9999998' WHERE episode=5")
+        self.assertEqual(self.enrich([self.video()])["unverified_title_year"],1)
+
+    def test_ambiguous_pair_rejected(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt9999998",self.sid,1,5,"Episode #1.5",None,2026,None,None))
+        self.assertEqual(self.enrich([self.video()])["missing_or_ambiguous_pair"],1)
+
+    def test_votes_and_native_rating_preserved(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET votes=19 WHERE episode=5")
+        self.assertEqual(self.enrich([self.video()])["no_qualified_rating"],1)
+        v=self.video(rating=7.2,ratingSource="tmdb")
+        self.assertEqual(self.enrich([v])["native"],1)
+        self.assertEqual((v["rating"],v["ratingSource"]),(7.2,"tmdb"))
+
+    def test_scores_remain_dynamic(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET rating=8.9 WHERE episode=5")
+        v=self.video()
+        self.assertEqual(self.enrich([v])["added"],1)
+        self.assertEqual(v["rating"],8.9)
+
+
+class UniversalGenericRatingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "index.sqlite"
+        self.sid = "tt9876543"
+        with sqlite3.connect(self.path) as db:
+            db.execute("PRAGMA user_version=1")
+            db.execute("CREATE TABLE episodes (episode_id TEXT PRIMARY KEY,parent_id TEXT,season INTEGER,episode INTEGER,title TEXT,original_title TEXT,year INTEGER,rating REAL,votes INTEGER)")
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt9876544",self.sid,2,3,"Episode #2.3","Episode #2.3",2025,8.7,42))
+
+    def video(self, **kw):
+        return dict({"id":self.sid+":2:3","season":2,"episode":3,
+                     "title":"Episode 3","released":"2025-01-03"}, **kw)
+
+    def enrich(self, *videos, **kwargs):
+        return er.enrich({"videos":list(videos)},self.sid,self.path,today=TODAY,**kwargs)
+
+    def test_generic_formats(self):
+        for title in ("Episode 03","Ep. 3","Episode #2.3","S02E03",
+                      "Part 3","Chapter 3","Folge 3","Épisode 3","Episodio 3",
+                      "Episódio 3","Tập 3","第3集","第３話","제3화","Серия 3"):
+            with self.subTest(title=title):
+                v=self.video(title=title)
+                before=copy.deepcopy(v)
+                self.assertEqual(self.enrich(v)["added"],1)
+                self.assertEqual(v.pop("rating"),8.7)
+                self.assertEqual(v.pop("ratingSource"),"imdb")
+                self.assertEqual(v,before)
+
+    def test_generic_conflicts(self):
+        for kw in ({"title":"Episode 4"},{"title":"S01E03"},{"title":"Episode #2.4"},
+                   {"title":"Episode 3: Finale"},{"title":"Unknown"},{"title":""},
+                   {"id":"opaque:2:3"},{"id":"tt9999999:2:3"},{"id":self.sid+":1:3"},
+                   {"released":"2024-01-03"},{"released":"2027-01-03"},{"released":""},
+                   {"available":False},{"ids":{"imdb":"tt9999999"}}):
+            with self.subTest(kw=kw):
+                v=self.video(**kw)
+                self.assertEqual(self.enrich(v)["added"],0)
+                self.assertNotIn("rating",v)
+
+    def test_descriptive_imdb_title_needs_identity_evidence(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET title='The Finale',original_title='The Finale'")
+        v=self.video()
+        self.assertEqual(self.enrich(v)["added"],0)
+        v=self.video(ids={"imdb":"tt9876544"})
+        self.assertEqual(self.enrich(v)["added"],1)
+
+    def test_conflicting_imdb_generic_alias(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET original_title='S01E03'")
+        self.assertEqual(self.enrich(self.video())["added"],0)
+
+    def test_same_wrong_generic_title_not_normal_title_match(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET title='S01E03',original_title='S01E03'")
+        self.assertEqual(self.enrich(self.video(title="S01E03"))["added"],0)
+
+    def test_ambiguous_imdb_slot(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt9876545",self.sid,2,3,"Episode #2.3",None,2025,None,None))
+        self.assertEqual(self.enrich(self.video())["missing_or_ambiguous_pair"],1)
+
+    def test_duplicate_provider_slot(self):
+        self.assertEqual(self.enrich(self.video(),self.video())["invalid_or_duplicate_pair"],2)
+
+    def test_native_and_min_votes(self):
+        v=self.video(rating=7.3,ratingSource="tmdb")
+        self.assertEqual(self.enrich(v)["native"],1)
+        self.assertEqual((v["rating"],v["ratingSource"]),(7.3,"tmdb"))
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET votes=1")
+        self.assertEqual(self.enrich(self.video())["no_qualified_rating"],1)
+        self.assertEqual(self.enrich(self.video(),min_votes=1)["added"],1)
+
+    def test_missing_imdb_year(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE episodes SET year=NULL")
+        self.assertEqual(self.enrich(self.video())["added"],0)

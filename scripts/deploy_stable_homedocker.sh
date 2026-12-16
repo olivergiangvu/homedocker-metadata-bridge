@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Activate or roll back to the exact owner-approved v1.0.0 stable runtime.
+# Activate the pinned v1.0.2 stable runtime; v1.0.0 stays the previous stable rollback.
 set -Eeuo pipefail
 [[ $# -ge 1 && $# -le 2 && "$EUID" == 0 && "$1" =~ ^[0-9a-f]{40}$ ]] || {
-  echo "Usage: sudo bash deploy_stable_homedocker.sh <v1.0.0 release commit SHA> [existing public manifest URL]" >&2; exit 2;
+  echo "Usage: sudo bash deploy_stable_homedocker.sh <v1.0.2 release commit SHA> [existing public manifest URL]" >&2; exit 2;
 }
 REF="$1"
 MANIFEST="${2:-}"
 REPO=https://raw.githubusercontent.com/olivergiangvu/homedocker-metadata-bridge
 C=homedocker-metadata-bridge
-TARGET=homedocker-metadata-bridge:1.0.0
+TARGET=homedocker-metadata-bridge:1.0.2
 ROOT="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$C")"
 CF="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$C")"
 PROJECT="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$C")"
@@ -66,10 +66,10 @@ while read -r expected f; do
     echo "Stable source hash mismatch: $f" >&2; exit 2;
   }
 done <<'HASHES'
-c7ca2fb7b2cb90a33a10253e54e86a8813088d83 bridge.py
-469735a7139ac5977f098431abb166f2b4dbb06e compose.yml
+aae1cf718a43949028cea1822df55298e607b1a0 bridge.py
+dc0be764d57d5f16ea62c9110ab204841f4b659d compose.yml
 2b70fe57b34a885434c71787a4f316fc0b1d4fa8 Dockerfile
-7354f22e14ebdad104ebbf40682bae462eaa8da7 episode_ratings.py
+fdbf337c9612804951b7c5f45aa0b4b559db53b5 episode_ratings.py
 d313cb3d116f418f92e5c345f752297cd0fd019a imdb_index_builder.py
 4842b27b1a704f154eb8abc3124d4a2cb28047a3 refresh_scheduler.py
 d6ace29cd88fc9aa3395ab6b2956bbc5568102e5 imdb_native.cpp
@@ -103,13 +103,13 @@ OVERRIDES_BEFORE="$(sha256sum overrides.json)"
 # Stable install must preserve existing feature flags, never force-edit .env.
 docker compose --project-directory "$ROOT" -p "$PROJECT" -f "$WORK/target/compose.yml" config --format json |
   python3 -B -c 'import json,sys; e=json.load(sys.stdin)["services"]["metadata-bridge"]["environment"]; assert str(e["EPISODE_RATINGS_ENABLED"]).lower() in ("1","true","yes","on"), "Existing ratings must be enabled"; assert str(e["IMDB_REFRESH_ENABLED"]).lower() in ("1","true","yes","on"), "Existing refresh must be enabled"'
-echo "=== Build/reuse pinned stable v1.0 image; no database rebuild ==="
+echo "=== Build/reuse pinned v1.0.2 stable image; no database rebuild ==="
 if [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$TARGET" 2>/dev/null || true)" != "$REF" ]]; then
   docker build --label "org.opencontainers.image.revision=$REF" -t "$TARGET" "$WORK/target"
 fi
 SWAPPED=0
 restore_previous() {
-  echo "v1.0 activation failed; restoring the previously running verified image." >&2
+  echo "v1.0.2 activation failed; restoring the previously running verified image." >&2
   docker tag "$OLD_ID" "$OLD_IMAGE" || return 1
   install -m 0644 "$WORK/old/bridge.py" bridge.py.restore || return 1
   install -m 0644 "$WORK/old/compose.yml" "$CF.restore" || return 1
@@ -135,21 +135,24 @@ install -m 0644 "$WORK/target/compose.yml" "$CF.stable-new"
 mv -f bridge.py.stable-new bridge.py
 mv -f "$CF.stable-new" "$CF"
 compose up -d --no-deps --force-recreate --no-build --pull never "$SERVICE"
-health 1.0.0
+health 1.0.2
 [[ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$C")" == "$REF" ]]
 docker exec "$C" sh -c 'test -w /data && test -r /data/imdb-ratings.sqlite && test -x /app/imdb-native'
 # The private console is deliberately absent on the public addon port.
 curl -fsS --max-time 6 http://127.0.0.1:18124/ui/ >/dev/null
 curl -fsS --max-time 6 http://127.0.0.1:18124/ui/api/status |
-  python3 -B -c 'import json,sys; s=json.load(sys.stdin); assert s["version"]=="1.0.0" and s["health"]=="ok" and s["ratings"]["status"]=="ready"; print("Private console OK")'
+  python3 -B -c 'import json,sys; s=json.load(sys.stdin); assert s["version"]=="1.0.2" and s["health"]=="ok" and s["ratings"]["status"]=="ready"; print("Private console OK")'
 curl -fsS --max-time 6 http://127.0.0.1:18124/ui/api/sources |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); assert s["active_primary"]["id"]=="sh" and s["active_primary"]["enabled"] and not s["applying"] and not s["activation_error"]; print("Source management OK")'
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:18123/ui/api/status)" == 404 ]]
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:18123/ui/api/sources)" == 404 ]]
 curl -fsS http://127.0.0.1:18123/ratings/status |
-  python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s["status"]=="ready"'
+  python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s["status"]=="ready" and s["min_votes"]==20'
 curl -fsS http://127.0.0.1:18123/ratings/refresh/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s.get("phase")!="state_unavailable"'
+# Confirm the exact reported regression on this HomeDocker installation.
+curl -fsS --max-time 30 http://127.0.0.1:18123/meta/series/tt39328047.json |
+  python3 -B -c 'import json,sys; v=json.load(sys.stdin)["meta"]["videos"]; rows=[x for x in v if x.get("season")==1]; assert len(rows)==12 and {x.get("episode") for x in rows}==set(range(1,13)); assert all(isinstance(x.get("rating"),(int,float)) and 0<x["rating"]<=10 for x in rows); print("Doctor X: 12/12 ratings")'
 [[ "$(stat -c '%d:%i:%s:%Y' "$DB")" == "$DB_BEFORE" ]]
 [[ "$(sha256sum .env)" == "$ENV_BEFORE" && "$(sha256sum overrides.json)" == "$OVERRIDES_BEFORE" ]]
 if [[ -n "$MANIFEST" ]]; then
@@ -158,6 +161,6 @@ fi
 printf '%s\n' "$REF" > "$ROOT/ratings-data/deployed-ref"
 SWAPPED=0
 trap - ERR
-echo "Stable v1.0.0 activated: $REF"
+echo "Stable v1.0.2 activated: $REF"
 echo "Database inode/size/mtime and private configuration unchanged."
 flock -u 9

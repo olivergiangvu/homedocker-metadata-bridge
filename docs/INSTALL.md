@@ -1,4 +1,4 @@
-# Install Metadata Aggregator v1.0.0
+# Install Metadata Aggregator v1.0.2
 
 [Home](../README.md) · [User guide](USER-GUIDE.md)
 
@@ -7,7 +7,7 @@
 Use Linux with Docker Compose and an existing AIOStreams installation. Prepare two reachable configured AIOMetadata manifest URLs: primary SH (TMDB-oriented) and secondary SH2 (TVDB-oriented). Back up/export AIOStreams settings before changing resource selection; keep the existing tracker account. URLs with private profile paths are credentials. Do not paste them into public messages.
 
 ```bash
-git clone --branch v1.0.0 https://github.com/olivergiangvu/homedocker-metadata-bridge.git
+git clone --branch v1.0.2 https://github.com/olivergiangvu/homedocker-metadata-bridge.git
 cd homedocker-metadata-bridge
 cp .env.example .env
 chmod 600 .env

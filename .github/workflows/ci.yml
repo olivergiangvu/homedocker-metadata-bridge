@@ -24,10 +24,24 @@ jobs:
           python-version: '3.12'
       - name: Verify frozen rating and maintenance core
         run: |
-          test "$(git hash-object episode_ratings.py)" = 7354f22e14ebdad104ebbf40682bae462eaa8da7
+          test "$(git hash-object episode_ratings.py)" = fdbf337c9612804951b7c5f45aa0b4b559db53b5
           test "$(git hash-object imdb_index_builder.py)" = d313cb3d116f418f92e5c345f752297cd0fd019a
           test "$(git hash-object refresh_scheduler.py)" = 4842b27b1a704f154eb8abc3124d4a2cb28047a3
           test "$(git hash-object imdb_native.cpp)" = d6ace29cd88fc9aa3395ab6b2956bbc5568102e5
+      - name: Verify pinned deployment runtime hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t hashes < <(sed -n "/^done <<'HASHES'$/,/^HASHES$/{ /^done /d; /^HASHES$/d; p; }" scripts/deploy_v102_homedocker.sh)
+          test "${#hashes[@]}" -eq 13
+          for entry in "${hashes[@]}"; do
+            read -r expected file <<< "$entry"
+            actual="$(git hash-object "$file")"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "Deployment checksum mismatch: $file"
+              exit 1
+            fi
+          done
       - name: Compile Python sources
         run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py source_config.py scripts tests
       - name: Compile native refresh helper and run offline tests
@@ -47,7 +61,7 @@ jobs:
       - name: Validate Collection source hotfix rollback helper syntax
         run: bash -n scripts/deploy_collection_rebind_homedocker.sh
       - name: Validate beta deployment and refresh helpers
-        run: bash -n scripts/deploy_beta_homedocker.sh && bash -n scripts/install_imdb_refresh_homedocker.sh && bash -n scripts/deploy_stable_homedocker.sh && bash -n scripts/deploy_v1_homedocker.sh
+        run: bash -n scripts/deploy_beta_homedocker.sh && bash -n scripts/install_imdb_refresh_homedocker.sh && bash -n scripts/deploy_stable_homedocker.sh && bash -n scripts/deploy_v1_homedocker.sh && bash -n scripts/deploy_v101_homedocker.sh && bash -n scripts/deploy_v102_homedocker.sh
       - name: Build self-contained image (no runtime test container)
         run: docker build -t homedocker-metadata-bridge:ci .
       - name: Validate Docker Compose (no real credentials)
@@ -87,57 +101,37 @@ jobs:
             exit 1
           fi
 
-  publish_v100:
-    # Explicit owner-approved freeze; only successful main CI can create the tag.
+  publish_v102:
+    # Owner-approved qualification; publish only after successful main CI.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'olivergiangvu/homedocker-metadata-bridge'
     needs: checks
     runs-on: ubuntu-latest
     permissions:
       contents: write
     concurrency:
-      group: publish-v1-0-0
+      group: publish-v1-0-2
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
-      - name: Publish exact qualified v1.0.0 source
+        with:
+          fetch-depth: 0
+      - name: Publish exact qualified v1.0.2 runtime
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            echo "Release exists; retain immutable release."
+          if gh release view v1.0.2 >/dev/null 2>&1; then
+            echo 'Release exists; retain immutable release.'
             exit 0
           fi
-          while read -r expected file; do
-            if [[ "$(git hash-object "$file")" != "$expected" ]]; then
-              echo "Not the accepted stable source: $file; no publication."
-              exit 1
-            fi
-          done <<'HASHES'
-          c7ca2fb7b2cb90a33a10253e54e86a8813088d83 bridge.py
-          469735a7139ac5977f098431abb166f2b4dbb06e compose.yml
-          2b70fe57b34a885434c71787a4f316fc0b1d4fa8 Dockerfile
-          75efd527f9fb181bac8a6cfe2e5a5a1ef61ae9b3 .dockerignore
-          7354f22e14ebdad104ebbf40682bae462eaa8da7 episode_ratings.py
-          d313cb3d116f418f92e5c345f752297cd0fd019a imdb_index_builder.py
-          4842b27b1a704f154eb8abc3124d4a2cb28047a3 refresh_scheduler.py
-          d6ace29cd88fc9aa3395ab6b2956bbc5568102e5 imdb_native.cpp
-          2d8e13416fe3476fb3bbdabd57955444dd25f73e dashboard.py
-          5bc489dfa08d9d6483c33d2d1090859cec982921 source_config.py
-          e735881c00c68dbc09cf274d0b8efc4670402d23 web/index.html
-          977db3492a8dba90b4ad03f2a9437bce4e7d11d1 web/style.css
-          be1dacb934ee165d1192beb8542e493e3a75a640 web/app.js
-          ca21ec9a747c27843c3550932e15b6eb1b1b9e1e web/icon.svg
-          6154d0a7b484d3902532f23ed9fd6e4852287765 tests/test_bridge.py
-          58e9de603bf2b15b2624735fc1f2cc5597ebd4fe tests/test_dashboard.py
-          7989e69d76691473cd08285e7a9a945378babda7 tests/test_source_config.py
-          352358051326533d3f211582ae34d734f3d9c059 tests/test_theme.js
-          507655b3a775ca8035900745c39f9db776be5866 scripts/deploy_stable_homedocker.sh
-          HASHES
-          test -s docs/releases/v1.0.0.md
-          if git ls-remote --exit-code --tags origin refs/tags/v1.0.0 >/dev/null 2>&1; then
-            echo "Tag exists without release; review manually."
+          QUALIFIED=afe92c46e73fea0a68cb7a4ecf011eb787f388de
+          git merge-base --is-ancestor "$QUALIFIED" "$GITHUB_SHA"
+          git diff --exit-code "$QUALIFIED" "$GITHUB_SHA" -- bridge.py compose.yml Dockerfile .dockerignore episode_ratings.py imdb_index_builder.py refresh_scheduler.py imdb_native.cpp dashboard.py source_config.py web tests scripts/audit_universal_ratings.py scripts/audit_final_cache.py scripts/deploy_v102_homedocker.sh .env.example
+          diff <(sed -n "/^done <<'HASHES'$/,/^HASHES$/p" scripts/deploy_v102_homedocker.sh) <(sed -n "/^done <<'HASHES'$/,/^HASHES$/p" scripts/deploy_stable_homedocker.sh)
+          test -s docs/releases/v1.0.2.md
+          if git ls-remote --exit-code --tags origin refs/tags/v1.0.2 >/dev/null 2>&1; then
+            echo 'Tag exists without release; review manually.'
             exit 1
           fi
-          gh release create v1.0.0 --target "$GITHUB_SHA" --title "Metadata Aggregator for AIOStreams v1.0.0 — First Major Stable" --notes-file docs/releases/v1.0.0.md --latest
+          gh release create v1.0.2 --target "$GITHUB_SHA" --title 'Metadata Aggregator for AIOStreams v1.0.2 — Universal IMDb Episode Rating Stable' --notes-file docs/releases/v1.0.2.md --latest
