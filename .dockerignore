@@ -14,3 +14,4 @@
 !identity_snapshot.py
 !identity_runtime.py
 !provider_ratings.py
+!runtime_config.py
