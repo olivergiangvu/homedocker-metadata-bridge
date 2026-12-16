@@ -22,8 +22,6 @@ WorkingDirectory=$ROOT
 ExecStart=/usr/bin/python3 -B $ROOT/imdb_index_builder.py --output $ROOT/ratings-data/imdb-ratings.sqlite
 Nice=15
 IOSchedulingClass=idle
-CPUQuota=50%
-MemoryMax=384M
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -32,10 +30,10 @@ TimeoutStartSec=3h
 EOF
 cat > /etc/systemd/system/homedocker-imdb-index.timer <<'EOF'
 [Unit]
-Description=Twice-weekly HomeDocker IMDb index refresh
+Description=Weekly HomeDocker IMDb index refresh
 
 [Timer]
-OnCalendar=Mon,Thu *-*-* 04:20:00 Asia/Bangkok
+OnCalendar=Mon *-*-* 04:20:00 Asia/Bangkok
 RandomizedDelaySec=15m
 Persistent=false
 
