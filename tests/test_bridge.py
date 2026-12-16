@@ -788,6 +788,55 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(origin, "sh")
         self.assertEqual(added, 0)
 
+    def test_anime_rating_routes_preserve_sh_payload_and_do_not_mix(self):
+        import sqlite3
+        sid = "tt43691353"
+        sh = {"id": sid, "name": "Overgeared", "_metaProvider": "imdb",
+              "_providerArt": {"anime": True}, "videos": [
+                  {"id": sid+":1:9", "season": 1, "episode": 9,
+                   "title": "Comrades in the Guild", "released": "2026-11-27",
+                   "rating": "0", "thumbnail": "sh", "watchState": {"progress": 180}}]}
+        raw = {"meta": sh, "source": "sh"}
+        before = copy.deepcopy(raw)
+        with tempfile.TemporaryDirectory() as td:
+            index = Path(td) / "anime.sqlite"
+            with sqlite3.connect(index) as db:
+                db.execute("PRAGMA user_version=1")
+                db.execute("CREATE TABLE episodes (episode_id TEXT PRIMARY KEY,parent_id TEXT,season INTEGER,episode INTEGER,title TEXT,original_title TEXT,year INTEGER,rating REAL,votes INTEGER)")
+                db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                           ("tt49029305",sid,1,9,"Girudo no Nakamatachi","Girudo no Nakamatachi",2026,9.3,1285))
+            b = self.bridge
+            def only_sh(provider, *args):
+                self.assertEqual(provider, "sh")
+                return raw if len(args)==1 else sh
+            # Fix the rating clock for reproducible CI regardless of runner date.
+            import datetime as dt
+            original_enrich = b.episode_ratings.enrich
+            def enrich(*args, **kw):
+                return original_enrich(*args, today=dt.date(2026,12,16), **kw)
+            with patch.object(b,"EPISODE_RATINGS_ENABLED",True), \
+                 patch.object(b,"EPISODE_RATINGS_PATH",str(index)), \
+                 patch.object(b,"FINAL_CACHE_ENABLED",False), \
+                 patch.object(b,"get_metadata",side_effect=only_sh), \
+                 patch.object(b,"request_json",side_effect=only_sh), \
+                 patch.object(b.episode_ratings,"enrich",side_effect=enrich):
+                for route in ("series","anime"):
+                    with self.subTest(route=route):
+                        actual=self.get(f"/meta/{route}/{sid}.json")
+                        expected=copy.deepcopy(before if route=="anime" else {"meta":sh})
+                        expected["meta"]["videos"][0].update(rating=9.3,ratingSource="imdb")
+                        self.assertEqual(actual,expected)
+                        self.assertEqual(raw,before)
+
+    def test_anime_rating_missing_or_conflicting_parent_does_not_enrich(self):
+        b=self.bridge
+        for meta,mid in (({"id":"kitsu:123"},"kitsu:123"),
+                         ({"id":"tt1234567","_imdbId":"tt9876543"},"tt1234567"),
+                         ({"id":"tt1234567"},"tt9876543")):
+            with self.subTest(meta=meta,mid=mid), patch.object(b,"EPISODE_RATINGS_ENABLED",True), patch.object(b.episode_ratings,"enrich") as mock:
+                b.enrich_series_detail(meta,mid,anime_route=True)
+                mock.assert_not_called()
+
     def test_missing_series_artwork_falls_back_to_tvdb(self):
         sh = {"id": SERIES_ID, "_tvdbId": "81189", "poster": "https://example.invalid/missing_thumbnail.png", "videos": []}
         tvdb = {"id": SERIES_ID, "_tvdbId": "81189", "poster": "https://example.invalid/real-poster.jpg", "videos": []}
