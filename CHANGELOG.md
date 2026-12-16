@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3 — Anime and localized episode ratings (candidate)
+
+- Separate anime rating enrichment from metadata mixing; retain SH episode structure on series and anime routes. For anime without explicit episode IDs require an exact composite plus named title or reviewed alias; no generic-number-only fallback.
+- Extend reviewed localized identity registry, initially Overgeared; no score hardcoding, schema change, new network dependency, or vote threshold change. Unreviewed translated titles remain fail-closed. See [identity policy](docs/rating-identity.md).
+- Stable promotion pending CI, live regression and explicit owner acceptance.
+
 ## 1.0.2 — Universal IMDb Episode Rating Stable (2026-12-16)
 
 - Generalize generic episode matching across series and localized numbering formats using matching IMDb parent/composite IDs, unique season/episode slots and matching release year. Preserve the stricter existing Doctor X evidence, explicit episode ID and native rating paths; reject conflicting or ambiguous identities.
