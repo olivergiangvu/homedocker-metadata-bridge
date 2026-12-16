@@ -13,3 +13,4 @@
 !identity_worker.py
 !identity_snapshot.py
 !identity_runtime.py
+!provider_ratings.py
