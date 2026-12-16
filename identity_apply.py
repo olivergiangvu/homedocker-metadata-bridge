@@ -171,7 +171,7 @@ def apply(meta,sid,rows,raw,*,enabled=False,expected_sha=None,
             if len(vv)==1 and not er.valid_rating(vv[0].get("rating")) and f["episode_id"] in reserved:
                 return meta,Counter(existing_identity_conflict=1)
             d=strict_day(f["sh_released"])
-            if not d or d>=today:
+            if not d or d>=today or d!=sh.release_day({"released":f["sh_released"]}):
                 return meta,Counter(unverified_airing=1)
         out,stats=review.simulate(meta,sid,rows,reviews,today=today,min_votes=min_votes)
         # Alpha 2's prefix-date parser is stricter here: the packet was bound
