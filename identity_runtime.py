@@ -222,6 +222,7 @@ class RuntimeShadow:
     def close(self,timeout=2):
         with self.cv:
             self.closed=True
+            self.input_bytes-=sum(len(job[1]) for job in self.pending)
             self.pending.clear()
             self.keys.clear()
             self.cache.clear()
