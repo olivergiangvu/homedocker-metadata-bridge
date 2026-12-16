@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0 — First Major Stable (2026-12-16)
+
+- Owner-approved freeze of qualified candidate fa8cceb04a159b7145441e4270fd50504c8d7f10. Seven-page private console, Auto theme, active manifest copy, single-primary supplementary source management, authenticated draft/apply. No core rating/maintenance algorithm change.
+- Final HomeDocker: 474/474 episode ratings, 56/56 repeat parity, 198 catalogs/10 searches, 6.36ms warm median, 28.62MiB Docker memory snapshot, 94.80MiB existing database, no OOM/restarts. 143 automated tests plus theme checks. Observational audit; see [release notes](docs/releases/v1.0.0.md).
+- Stable deployment and rollback helper preserves existing data and private config; no forced IMDb rebuild. Stable tag activation is a separate host step.
+
 ## 0.5.0 — Stable (2026-12-16)
 
 - Owner-approved RC.5 freeze: verified episode ratings, bounded raw/search/final caches and single-flight; no third-party source or Watch State changes.
