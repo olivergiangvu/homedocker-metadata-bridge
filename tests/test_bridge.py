@@ -188,6 +188,38 @@ class BridgeTest(unittest.TestCase):
             self.assertEqual(json.loads(a[1])["meta"]["videos"][0]["rating"], 9.1)
             self.assertEqual(json.loads(a[1])["meta"]["videos"][0]["ratingSource"], "imdb")
 
+    def test_large_final_entry_admission_and_shadow_hook(self):
+        b = self.bridge
+        import time
+        self.assertEqual(b.FINAL_CACHE_MAX_ENTRY, 2 * 1024 * 1024)
+        # Match the measured One Piece payload class without real metadata.
+        def build(_):
+            b.trace_dependency(time.monotonic() + 60)
+            return 200, {"meta": {"id": SERIES_ID, "description": "x" * 1254800, "videos": []}}
+        with patch.object(b, "FINAL_CACHE", b.Cache(6 * 1024 * 1024 + 512 * 1024, 64)), patch.object(b, "FINAL_CACHE_ENABLED", True), patch.object(b, "build_series_detail", side_effect=build) as mock, patch.object(b, "IDENTITY_RUNTIME", object()), patch.object(b, "offer_identity_shadow") as offer:
+            first = b.series_detail_response(SERIES_ID)
+            self.assertGreater(len(first[1]), 1024 * 1024)
+            self.assertLess(len(first[1]), b.FINAL_CACHE_MAX_ENTRY)
+            for _ in range(7):
+                self.assertEqual(first, b.series_detail_response(SERIES_ID))
+            self.assertEqual(mock.call_count, 1)
+            self.assertEqual(offer.call_count, 1)
+            self.assertEqual(b.FINAL_CACHE.stats()["hits"], 7)
+            self.assertEqual(b.FINAL_CACHE.stats()["bytes"], len(first[1]))
+
+    def test_large_final_entry_still_rejects_oversize_and_streams(self):
+        b = self.bridge
+        import time
+        for size, streams in ((2 * 1024 * 1024, []), (1254800, [{"url": "https://example.invalid"}])):
+            def build(_):
+                b.trace_dependency(time.monotonic() + 60)
+                return 200, {"meta": {"id": SERIES_ID, "description": "x" * size, "videos": [{"streams": streams}]}}
+            with patch.object(b, "FINAL_CACHE", b.Cache(8 * 1024 * 1024, 64)), patch.object(b, "FINAL_CACHE_ENABLED", True), patch.object(b, "build_series_detail", side_effect=build) as mock, patch.object(b, "IDENTITY_RUNTIME", object()), patch.object(b, "offer_identity_shadow") as offer:
+                self.assertEqual(b.series_detail_response(SERIES_ID), b.series_detail_response(SERIES_ID))
+                self.assertEqual(mock.call_count, 2)
+                self.assertEqual(b.FINAL_CACHE.stats()["entries"], 0)
+                offer.assert_not_called()
+
     def test_final_cache_skips_failed_and_stream_payloads(self):
         b = self.bridge
         import time
