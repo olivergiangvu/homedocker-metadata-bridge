@@ -57,6 +57,9 @@ def load_packet(raw):
                 or rec["identity"].get("parent_id")!=sid
                 or rec.get("decision") not in ("approved","pending")):
                 raise ValueError("unexpected sample record")
+            expected_decision="pending" if rec["identity"].get("episode_id")=="tt46512236" else "approved"
+            if rec["decision"]!=expected_decision:
+                raise ValueError("original simulation decision changed")
             count[rec["decision"]]+=1
             # Evidence text and reviewer identity are not sent into the container.
             # This is a simulation fixture, not an approval for deployment.
