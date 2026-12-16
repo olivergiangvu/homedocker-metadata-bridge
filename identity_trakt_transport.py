@@ -7,6 +7,7 @@ diagnostic use only; a future worker must own scheduling and deduplication.
 import datetime as dt
 import email.utils
 import json
+import http.client
 import re
 import time
 import urllib.error
@@ -106,7 +107,7 @@ class Transport:
             elif code>=500:
                 self._blocked_until=self._clock()+60
             raise TransportError("http_"+str(code)) from None
-        except (OSError,TimeoutError,ValueError,RecursionError):
+        except (OSError,TimeoutError,ValueError,RecursionError,http.client.HTTPException):
             self._blocked_until=self._clock()+60
             raise TransportError("network_or_payload_error") from None
 
