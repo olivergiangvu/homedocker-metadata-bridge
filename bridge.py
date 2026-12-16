@@ -35,7 +35,10 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
-VERSION = "1.1.0-beta.2a"
+VERSION = "1.1.0-beta.4"
+PROVIDER_RATINGS_ENABLED = os.getenv("PROVIDER_RATINGS_ENABLED", "0") == "1"
+TRAKT_CLIENT_ID = os.getenv("TRAKT_CLIENT_ID", "").strip()
+TMDB_API_KEY = os.getenv("TMDB_API_KEY", "").strip()
 REFRESH_ENABLED = os.getenv("IMDB_REFRESH_ENABLED", "1").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_ENABLED = os.getenv("EPISODE_RATINGS_ENABLED", "0").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_PATH = os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")
@@ -1302,6 +1305,16 @@ def enrich_series_detail(meta, media_id, *, anime_route=False):
              if k not in ("added", "native", "index_unavailable")), stats["index_unavailable"])
     if stats["index_unavailable"]:
         trace_dependency(None)
+    if PROVIDER_RATINGS_ENABLED and not stats["index_unavailable"] and re.fullmatch(r"tt[0-9]+", media_id) and meta.get("id") == imdb_id:
+        try:
+            import provider_ratings
+            added = provider_ratings.enrich(meta, imdb_id, EPISODE_RATINGS_PATH,
+                EPISODE_RATINGS_MIN_VOTES, trakt_key=TRAKT_CLIENT_ID, tmdb_key=TMDB_API_KEY)
+            if added:
+                dashboard.observe_enrichment(ratings_added=sum(added.values()))
+                LOG.info("Provider rating additions imdb=%d trakt=%d tmdb=%d", added["imdb"], added["trakt"], added["tmdb"])
+        except Exception:
+            LOG.warning("Provider ratings unavailable; preserving local metadata")
 
 
 FINAL_FLIGHTS = {}
