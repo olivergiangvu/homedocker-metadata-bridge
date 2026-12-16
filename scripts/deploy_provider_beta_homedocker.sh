@@ -91,7 +91,7 @@ ca21ec9a747c27843c3550932e15b6eb1b1b9e1e web/icon.svg
 aab6e5250b1e95afcb539e59c92fe4835966d148 identity_worker.py
 fe909e224b9ba8ba63ed5b2d5d6c4a20df7482aa identity_snapshot.py
 c44c07a5df0851ecd7b2701331c52456f27536d9 identity_runtime.py
-26c7bed14643af9c0d4cfa2193f5142fc647d7d2 scripts/audit_provider_runtime.py
+4e6eb866d08a12773659cfaaa29152112186607f scripts/audit_provider_runtime.py
 3d0833ba530300f9d0ed68bb48f09194550e9e77 provider_ratings.py
 c09cc127883f4e3fd5de4b213d0a88cc585229a5 scripts/audit_universal_ratings.py
 cc920d7c0a428a44c5e733ebd1b54e5bcbc9ccac scripts/audit_final_cache.py
@@ -196,7 +196,15 @@ assert len(lines)==1
 s=json.loads(lines[0][8:])
 assert s["checked"]==336 and s["series_checked"]==24 and not any(s.get(k,0) for k in ("missing","mismatch","upstream_unavailable")), s
 PY
-timeout 180 python3 -B "$WORK/target/scripts/audit_final_cache.py"
+timeout 180 python3 -B "$WORK/target/scripts/audit_final_cache.py" | tee "$WORK/core.log"
+python3 -B - "$WORK/core.log" <<'PY'
+import re,sys,statistics
+rows=re.findall(r"regular=(\d+) expected=(\d+) rated=(\d+) first=[\d.]+ms warm=([\d.]+)ms max=[\d.]+ms prior=[\d.]+ms parity=(True|False) final_hit_delta=(\d+)",open(sys.argv[1]).read())
+assert len(rows)==8, "core audit incomplete"
+assert all(int(a)>=int(b) and int(c)>=int(b) and p=="True" and int(h)>=7 for a,b,c,w,p,h in rows), "core rating/cache regression"
+assert sum(int(r[1]) for r in rows)==474
+print("CORE PASS: 474 baseline ratings; warm median",statistics.median(float(r[3]) for r in rows),"ms")
+PY
 verify_private
 docker stats --no-stream "$C"
 [[ "$(docker inspect -f '{{.State.OOMKilled}}:{{.RestartCount}}' "$C")" == false:0 ]]
