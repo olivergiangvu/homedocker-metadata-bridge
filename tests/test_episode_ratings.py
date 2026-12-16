@@ -229,3 +229,23 @@ class RatingTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 builder.refresh(self.path, compact_only=True)
         self.assertEqual(before, self.path.read_bytes())
+
+    def test_refresh_lock_contention_is_retryable_and_preserves_snapshot(self):
+        import fcntl
+        original = self.path.read_bytes()
+        with open(self.path.parent / ".refresh.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(RuntimeError, "retry later"):
+                builder.refresh(self.path)
+        self.assertEqual(original, self.path.read_bytes())
+
+    def test_refresh_timer_has_bounded_failure_retry_and_catchup(self):
+        script = (Path(__file__).resolve().parents[1] / "scripts" /
+                  "install_imdb_refresh_homedocker.sh").read_text()
+        for setting in ("Type=oneshot", "Restart=on-failure", "RestartSec=30min",
+                        "StartLimitIntervalSec=12h", "StartLimitBurst=3",
+                        "TimeoutStartSec=3h", "Persistent=true", "Nice=15",
+                        "IOSchedulingClass=idle"):
+            self.assertIn(setting, script)
+        self.assertNotIn("CPUQuota=", script)
+        self.assertNotIn("MemoryMax=", script)
