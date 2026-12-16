@@ -72,6 +72,7 @@ def validated_base(manifest_url):
 
 BASES = {"sh": validated_base(SH), "tvdb": validated_base(SH2)}
 SOURCE_STORE = None
+SOURCE_RESTART_ENABLED = False
 
 
 class Cache:
@@ -1490,7 +1491,7 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
 def main():
     # Runtime reads SQLite; the optional scheduler writes only to the data volume.
-    global SOURCE_STORE, BASES
+    global SOURCE_STORE, BASES, SOURCE_RESTART_ENABLED
     SOURCE_STORE = source_config.Store(Path(EPISODE_RATINGS_PATH).parent, SH, SH2)
     SOURCE_STORE.initialize_admin()
     SOURCE_STORE.activate_pending()
@@ -1506,6 +1507,7 @@ def main():
         request_json("tvdb", "manifest.json")
     LOG.info("Ready host=%s port=%s, SH watch_state untouched", HOST, PORT)
     server = BridgeHTTPServer((HOST, PORT), Handler)
+    SOURCE_RESTART_ENABLED = True
     dashboard.start(globals())
     if EPISODE_RATINGS_ENABLED and REFRESH_ENABLED:
         refresh_scheduler.start(EPISODE_RATINGS_PATH)
