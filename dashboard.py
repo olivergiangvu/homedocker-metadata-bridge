@@ -1,5 +1,4 @@
 """Read-only, loopback-only observability console. No provider requests or data writes."""
-import datetime as dt
 import functools
 import json
 import logging
@@ -35,7 +34,9 @@ def catalog_counts(obj):
     catalogs = obj.get("catalogs", [])
     if not isinstance(catalogs, list):
         return None, None
-    return len(catalogs), sum(any(isinstance(x, dict) and x.get("name")=="search" for x in (c.get("extra") or []) if isinstance(c.get("extra") or [], list)) for c in catalogs if isinstance(c, dict))
+    return len(catalogs), sum(any(isinstance(x, dict) and x.get("name")=="search"
+                                  for x in c["extra"]) for c in catalogs
+                              if isinstance(c, dict) and isinstance(c.get("extra"), list))
 
 
 def observe_manifest(obj):
@@ -124,34 +125,14 @@ def track_request(fn):
     return wrapped
 
 
-class SafeEvents(logging.Handler):
-    """Recognize fixed logging templates only, never store formatted messages."""
-    def emit(self, record):
-        try:
-            m=record.msg
-            a=record.args
-            updates={}
-            if m=="Episode ratings added=%d native=%d rejected=%d index_unavailable=%d":
-                updates=dict(zip(("ratings_added","ratings_native","ratings_rejected","index_unavailable"),a))
-            elif m=="Unified series served provider=%s enriched_or_added=%d":
-                updates={"series_changed":a[1]}
-            elif m=="Identity mismatch: preserving SH without mixed metadata":
-                updates={"identity_mismatch":1}
-            elif m=="Movie missing ClearLogo enriched from verified SH2 identity":
-                updates={"movie_logos":1}
-            elif m=="Collection catalog references rebound=%d unresolved=%d":
-                updates={"collection_rebound":a[0],"collection_unresolved":a[1]}
-            elif m=="Chinese Catalog English meta served type=%s via SH":
-                updates={"localization_served":1}
-            elif m=="Chinese Catalog English meta unavailable/identity mismatch type=%s":
-                updates={"localization_rejected":1}
-            if updates:
-                with LOCK:
-                    for k,v in updates.items():
-                        if isinstance(v,int) and v>=0:
-                            ENRICH[k]+=v
-        except Exception:
-            pass
+def observe_enrichment(**updates):
+    try:
+        with LOCK:
+            for k,v in updates.items():
+                if k in ENRICH and isinstance(v,int) and v>=0:
+                    ENRICH[k]+=v
+    except Exception:
+        pass
 
 
 def cache_snapshot(cache, has_counters=True):
@@ -335,6 +316,8 @@ def handler(bridge):
             self.end_headers()
             self.wfile.write(body)
         def do_GET(self):
+            if self.headers.get("Host","").lower() not in ("127.0.0.1","127.0.0.1:18124","localhost","localhost:18124"):
+                return self.send(403,b"Private console","text/plain")
             path=urlsplit(self.path).path
             if path=="/ui":
                 self.send_response(308)
@@ -364,6 +347,5 @@ def start(bridge):
     except OSError:
         logging.getLogger("metadata-bridge").warning("Dashboard loopback listener unavailable")
         return None
-    logging.getLogger("metadata-bridge").addHandler(SafeEvents())
     threading.Thread(target=server.serve_forever,kwargs={"poll_interval":0.5},name="dashboard",daemon=True).start()
     return server
