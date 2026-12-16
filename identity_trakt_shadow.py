@@ -112,7 +112,8 @@ def correlate(meta,sid,rows,show,seasons,*,today,min_votes=20):
             return [],Counter(explicit_identity_conflict=1)
         proposed["videos"][i]["_imdbId"]=eid
         pair=er.pair(v)
-        if (not pair or slot[0]==0 or k[1]>=today
+        if (not pair or v.get("id")!=f"{sid}:{pair[0]}:{pair[1]}"
+            or slot[0]==0 or k[1]>=today
             or v.get("available") is False or er.valid_rating(v.get("rating"))):
             stats["not_new_regular_aired"]+=1
             continue
