@@ -18,6 +18,35 @@ MAX_SERIES_ROWS = 20000
 TITLE_ALIASES = {("tt0141842", 1, 1, "tt0705282", 1999): ("the sopranos", "pilot")}
 
 
+# Reviewed generic-title mapping: Doctor X: Mafia in White (2026).
+# The local index and independent episode guide agree on all 12 aired slots.
+# Only identity evidence is fixed; scores and votes always come from SQLite.
+GENERIC_EPISODE_MAP = {
+    ("tt39328047", 1, i): (eid, "2026-" + date)
+    for i, (eid, date) in enumerate((
+        ("tt39378379", "10-09"), ("tt45597123", "10-10"),
+        ("tt45597125", "10-16"), ("tt45597126", "10-17"),
+        ("tt45597128", "10-23"), ("tt45597130", "10-24"),
+        ("tt45597132", "10-30"), ("tt45597134", "10-31"),
+        ("tt45597137", "11-06"), ("tt45597138", "11-07"),
+        ("tt45597143", "11-13"), ("tt45597147", "11-14"),
+    ), 1)
+}
+
+
+def verified_generic_episode(series_id, p, video, released, row):
+    expected = GENERIC_EPISODE_MAP.get((series_id, *p))
+    if expected is None or expected != (row["episode_id"], released.isoformat()):
+        return False
+    if video.get("id") != f"{series_id}:{p[0]}:{p[1]}" or row["year"] != released.year:
+        return False
+    title = video.get("title") or video.get("name")
+    if not isinstance(title, str) or title.strip().casefold() != f"episode {p[1]}":
+        return False
+    return any(isinstance(t, str) and t.strip().casefold() == f"episode #{p[0]}.{p[1]}"
+               for t in (row["title"], row["original_title"]))
+
+
 def valid_rating(value):
     if isinstance(value, bool):
         return False
@@ -161,7 +190,8 @@ def enrich(meta, series_id, path, min_votes=20, today=None):
                 known = (title_key(row["title"]), title_key(row["original_title"]))
                 alias = TITLE_ALIASES.get((series_id, *p, row["episode_id"], row["year"]))
                 alias_ok = bool(alias and key == alias[0] and alias[1] in known)
-                if not key or row["year"] is None or (key not in known and not alias_ok):
+                generic_ok = verified_generic_episode(series_id, p, v, released, row)
+                if not generic_ok and (not key or row["year"] is None or (key not in known and not alias_ok)):
                     stats["unverified_title_year"] += 1
                     continue
             if not valid_rating(row["rating"]) or row["votes"] is None or row["votes"] < min_votes:
