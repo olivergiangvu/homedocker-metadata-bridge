@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile Python sources
-        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py scripts tests
+        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py scripts tests
       - name: Run offline unit tests
         run: python -m unittest discover -s tests -v
       - name: Validate production deployment helper syntax
@@ -36,6 +36,8 @@ jobs:
         run: bash -n scripts/deploy_collection_rebind_homedocker.sh
       - name: Validate beta deployment and refresh helpers
         run: bash -n scripts/deploy_beta_homedocker.sh && bash -n scripts/install_imdb_refresh_homedocker.sh
+      - name: Build self-contained image (no runtime test container)
+        run: docker build -t homedocker-metadata-bridge:ci .
       - name: Validate Docker Compose (no real credentials)
         env:
           SH_MANIFEST_URL: http://127.0.0.1:3232/placeholder-sh/manifest.json
