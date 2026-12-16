@@ -1,6 +1,6 @@
 services:
   metadata-bridge:
-    image: python:3.12-alpine
+    image: homedocker-metadata-bridge:0.5.0
     container_name: homedocker-metadata-bridge
     network_mode: host
     user: "65534:65534"
@@ -11,8 +11,11 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 64
-    mem_limit: 128m
-    cpus: 1.00
+    logging:
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "2"
     environment:
       SH_MANIFEST_URL: ${SH_MANIFEST_URL:?Set in .env}
       SH2_MANIFEST_URL: ${SH2_MANIFEST_URL:?Set in .env}
@@ -31,8 +34,15 @@ services:
       CATALOG_ENRICH_LIMIT: "${CATALOG_ENRICH_LIMIT:-12}"
       CATALOG_ENRICH_WORKERS: "${CATALOG_ENRICH_WORKERS:-4}"
       OVERRIDES_FILE: "/app/overrides.json"
+      FINAL_CACHE_ENABLED: "${FINAL_CACHE_ENABLED:-1}"
+      EPISODE_RATINGS_ENABLED: "${EPISODE_RATINGS_ENABLED:-0}"
+      IMDB_REFRESH_ENABLED: "${IMDB_REFRESH_ENABLED:-1}"
+      SQLITE_TMPDIR: "/data"
+      TMPDIR: "/data"
+      EPISODE_RATINGS_PATH: "/data/imdb-ratings.sqlite"
+      EPISODE_RATINGS_MIN_VOTES: "${EPISODE_RATINGS_MIN_VOTES:-20}"
     volumes:
-      - ./bridge.py:/app/bridge.py:ro
+      - ./ratings-data:/data:rw
       - ./overrides.json:/app/overrides.json:ro
     working_dir: /app
     command: ["python", "-B", "/app/bridge.py"]

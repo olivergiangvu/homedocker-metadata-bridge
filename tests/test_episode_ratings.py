@@ -1,0 +1,360 @@
+import copy
+import datetime as dt
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import episode_ratings as er
+import imdb_index_builder as builder
+
+PARENT = "tt0903747"
+EP = "tt0959621"
+TODAY = dt.date(2026, 12, 16)
+
+
+def source(name):
+    return iter({
+        "title.ratings": [
+            {"tconst": EP, "averageRating": "9.1", "numVotes": "88702"},
+            {"tconst": "tt1234568", "averageRating": "8.3", "numVotes": "19"},
+            {"tconst": "tt1234569", "averageRating": "8.4", "numVotes": "500"},
+        ],
+        "title.episode": [
+            {"tconst": EP, "parentTconst": PARENT, "seasonNumber": "1", "episodeNumber": "1"},
+            {"tconst": "tt1234568", "parentTconst": PARENT, "seasonNumber": "1", "episodeNumber": "2"},
+            {"tconst": "tt1234569", "parentTconst": PARENT, "seasonNumber": "1", "episodeNumber": "3"},
+            {"tconst": "tt1234570", "parentTconst": PARENT, "seasonNumber": "1", "episodeNumber": "3"},
+            {"tconst": "tt1234571", "parentTconst": PARENT, "seasonNumber": "1", "episodeNumber": "4"},
+        ],
+        "title.basics": [
+            {"tconst": ident, "titleType": "tvEpisode", "primaryTitle": title, "originalTitle": title, "startYear": "2008"}
+            for ident, title in [(EP, "Pilot"), ("tt1234568", "Second"), ("tt1234569", "Third")]
+        ],
+    }[name])
+
+
+class RatingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "index.sqlite"
+        builder.build_db(self.path, source=source, min_rows=1, canaries=((PARENT, EP),))
+
+    def video(self, **kw):
+        return dict({"id": PARENT + ":1:1", "title": "Pilot", "season": 1,
+                     "episode": 1, "released": "2008-01-20T00:00:00Z", "available": True}, **kw)
+
+    def check(self, videos, parent=PARENT, path=None):
+        meta = {"id": parent, "videos": videos}
+        before = copy.deepcopy(meta)
+        stats = er.enrich(meta, parent, path or self.path, today=TODAY)
+        # Only rating and its provenance may change; everything else stays intact.
+        cleaned = copy.deepcopy(meta)
+        for old, new in zip(before["videos"], cleaned["videos"]):
+            if "rating" not in old:
+                new.pop("rating", None)
+            else:
+                new["rating"] = old["rating"]
+            if "ratingSource" not in old:
+                new.pop("ratingSource", None)
+            else:
+                new["ratingSource"] = old["ratingSource"]
+        self.assertEqual(before, cleaned)
+        return stats
+
+    def test_index(self):
+        self.assertEqual(er.status(self.path)["episode_rows"], 4)
+
+    def test_title_year(self):
+        v = self.video()
+        self.assertEqual(self.check([v])["added"], 1)
+        self.assertEqual(v["rating"], 9.1)
+
+    def test_exact_episode_id(self):
+        v = self.video(title="Localized title", ids={"imdb": EP})
+        self.assertEqual(self.check([v])["added"], 1)
+
+    def test_native_rating(self):
+        v = self.video(rating=7.6)
+        self.assertEqual(self.check([v])["native"], 1)
+        self.assertEqual(v["rating"], 7.6)
+
+    def test_wrong_title(self):
+        v = self.video(title="Another episode")
+        self.assertEqual(self.check([v])["unverified_title_year"], 1)
+        self.assertNotIn("rating", v)
+
+    def test_generic_title(self):
+        self.assertFalse(er.title_key("Episode 1"))
+
+    def test_wrong_year(self):
+        self.assertEqual(self.check([self.video(released="2009-01-20")])["year_conflict"], 1)
+
+    def test_wrong_id(self):
+        self.assertEqual(self.check([self.video(ids={"imdb": "tt9999999"})])["id_conflict"], 1)
+
+    def test_wrong_composite_parent(self):
+        self.assertEqual(self.check([self.video(id="tt9999999:1:1")])["id_conflict"], 1)
+
+    def test_duplicate_bridge_pair(self):
+        self.assertEqual(self.check([self.video(), self.video()])["invalid_or_duplicate_pair"], 2)
+
+    def test_duplicate_unrated_imdb_pair(self):
+        v = self.video(id=PARENT+":1:3", episode=3, title="Third")
+        self.assertEqual(self.check([v])["missing_or_ambiguous_pair"], 1)
+
+    def test_min_votes(self):
+        v = self.video(id=PARENT+":1:2", episode=2, title="Second")
+        self.assertEqual(self.check([v])["no_qualified_rating"], 1)
+
+    def test_unreleased(self):
+        self.assertEqual(self.check([self.video(released="2027-01-01")])["unreleased"], 1)
+
+    def test_special(self):
+        self.assertEqual(self.check([self.video(season=0)])["invalid_or_duplicate_pair"], 1)
+
+    def test_missing_index(self):
+        self.assertEqual(self.check([self.video()], path=self.path.with_name("absent.sqlite"))["index_unavailable"], 1)
+
+    def test_failed_refresh_preserves_index(self):
+        original = self.path.read_bytes()
+        with patch.object(builder, "MIN_FREE", 0), patch.object(builder, "build_db", side_effect=RuntimeError("failure")):
+            with self.assertRaises(RuntimeError):
+                builder.refresh(self.path)
+        self.assertEqual(original, self.path.read_bytes())
+
+    def test_invalid_ratings(self):
+        for value in [None, True, "nan", "inf", -1, 0, 11, {}]:
+            self.assertFalse(er.valid_rating(value))
+
+    def test_title_normalization_ampersand_and_spelling(self):
+        self.assertEqual(er.title_key("Lost & Found"), er.title_key("Lost and Found"))
+        self.assertEqual(er.title_key("Judgement Day"), er.title_key("Judgment Day"))
+        self.assertNotEqual(er.title_key("Lost Found"), er.title_key("Lost and Found"))
+
+    def test_verified_sopranos_alias_is_scoped_to_exact_identity(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt0705282","tt0141842",1,1,"Pilot","Pilot",1999,8.4,19623))
+            db.execute("INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?,?)",
+                       ("tt0000001","tt0000002",1,1,"Pilot","Pilot",1999,8.4,19623))
+        v = self.video(id="tt0141842:1:1", title="The Sopranos", released="1999-01-10")
+        self.assertEqual(self.check([v], parent="tt0141842")["added"], 1)
+        v = self.video(id="tt0000002:1:1", title="The Sopranos", released="1999-01-10")
+        self.assertEqual(self.check([v], parent="tt0000002")["unverified_title_year"], 1)
+        v = self.video(id="tt0141842:1:1", title="The Sopranos", released="2000-01-10")
+        self.assertEqual(self.check([v], parent="tt0141842")["year_conflict"], 1)
+
+    def test_imdb_attribution_for_added_rating_only(self):
+        v = self.video(ratings=[{"value":"TV-MA","system":"US"}])
+        self.assertEqual(self.check([v])["added"], 1)
+        self.assertEqual(v["rating"], 9.1)
+        self.assertEqual(v["ratingSource"], "imdb")
+        self.assertEqual(v["ratings"], [{"value":"TV-MA","system":"US"}])
+
+    def test_native_rating_unknown_source_stays_unknown(self):
+        v = self.video(rating=8.1)
+        self.check([v])
+        self.assertNotIn("ratingSource", v)
+
+    def test_native_rating_known_source_preserved(self):
+        v = self.video(rating=8.1, ratingSource="tmdb")
+        self.check([v])
+        self.assertEqual(v["ratingSource"], "tmdb")
+        self.assertEqual(v["rating"], 8.1)
+
+    def test_rejected_episode_never_attributed(self):
+        v = self.video(title="Wrong title")
+        self.check([v])
+        self.assertNotIn("ratingSource", v)
+
+    def test_replaced_invalid_rating_gets_actual_source(self):
+        v = self.video(rating=0, ratingSource="tmdb")
+        self.assertEqual(self.check([v])["added"], 1)
+        self.assertEqual(v["ratingSource"], "imdb")
+        self.assertEqual(v["rating"], 9.1)
+
+    def test_unavailable_index_never_adds_provenance(self):
+        v = self.video()
+        self.check([v], path=self.path.with_name("absent.sqlite"))
+        self.assertNotIn("ratingSource", v)
+
+    def test_compact_builder_retains_rated_and_ambiguity_siblings_only(self):
+        with sqlite3.connect(self.path) as db:
+            ids = {r[0] for r in db.execute("SELECT episode_id FROM episodes")}
+        self.assertEqual(ids, {EP,"tt1234568","tt1234569","tt1234570"})
+        status = er.status(self.path)
+        self.assertEqual(status["mapping_rows"], 5)
+        self.assertEqual(status["episode_rows"], 4)
+        self.assertEqual(status["rated_rows"], 3)
+        self.assertEqual(status["layout"], builder.LAYOUT)
+
+    def test_compact_existing_preserves_ratings_and_original_age(self):
+        # Convert fixture to the old full layout and add an unrelated unrated row.
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO episodes(episode_id,parent_id,season,episode) VALUES (?,?,?,?)",
+                       ("tt1234571", PARENT, 1, 4))
+            db.execute("UPDATE index_info SET value='5' WHERE key='episode_rows'")
+            db.execute("DELETE FROM index_info WHERE key IN ('layout','mapping_rows')")
+        before = er.status(self.path)
+        target = self.path.with_name("compact.sqlite")
+        builder.compact_db(self.path, target)
+        after = er.status(target)
+        self.assertEqual(after["built_at"], before["built_at"])
+        self.assertEqual(after["mapping_rows"], 5)
+        self.assertEqual(after["episode_rows"], 4)
+        self.assertEqual(after["rated_rows"], before["rated_rows"])
+        self.assertEqual(after["layout"], builder.LAYOUT)
+        v = self.video()
+        self.assertEqual(self.check([v], path=target)["added"], 1)
+        v = self.video(id=PARENT+":1:3", episode=3, title="Third")
+        self.assertEqual(self.check([v], path=target)["missing_or_ambiguous_pair"], 1)
+        v = self.video(id=PARENT+":1:2", episode=2, title="Second")
+        self.assertEqual(er.enrich({"videos":[v]}, PARENT, target, min_votes=1, today=TODAY)["added"], 1)
+
+    def test_compact_refresh_is_idempotent(self):
+        before = self.path.read_bytes()
+        with patch.object(builder, "compact_db") as mock:
+            builder.refresh(self.path, compact_only=True)
+            mock.assert_not_called()
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_compaction_failure_preserves_live_snapshot(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM index_info WHERE key='layout'")
+        before = self.path.read_bytes()
+        with patch.object(builder, "COMPACT_MIN_FREE", 0), patch.object(builder, "compact_db", side_effect=RuntimeError("failure")):
+            with self.assertRaises(RuntimeError):
+                builder.refresh(self.path, compact_only=True)
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_refresh_lock_contention_is_retryable_and_preserves_snapshot(self):
+        import fcntl
+        original = self.path.read_bytes()
+        with open(self.path.parent / ".refresh.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(RuntimeError, "retry later"):
+                builder.refresh(self.path)
+        self.assertEqual(original, self.path.read_bytes())
+
+
+    def test_candidate_filter_has_no_false_negatives(self):
+        filt = builder.CandidateFilter(12)
+        keys = ["tt%07d" % i for i in range(2000)] + [(PARENT, 1, i) for i in range(2000)]
+        for key in keys:
+            filt.add(key)
+        self.assertTrue(all(key in filt for key in keys))
+
+    def test_all_false_positives_still_require_exact_sql(self):
+        target = self.path.with_name("all-candidates.sqlite")
+        with patch.object(builder.CandidateFilter, "__contains__", return_value=True):
+            builder.build_db(target, source=source, min_rows=1, canaries=((PARENT, EP),))
+        with sqlite3.connect(self.path) as old, sqlite3.connect(target) as new:
+            sql = "SELECT * FROM episodes ORDER BY episode_id"
+            self.assertEqual(old.execute(sql).fetchall(), new.execute(sql).fetchall())
+
+    def test_unrated_sibling_before_rated_mapping_is_retained(self):
+        def reversed_source(name):
+            rows = list(source(name))
+            return iter(reversed(rows)) if name == "title.episode" else iter(rows)
+        target = self.path.with_name("reversed.sqlite")
+        builder.build_db(target, source=reversed_source, min_rows=1, canaries=((PARENT, EP),))
+        with sqlite3.connect(self.path) as old, sqlite3.connect(target) as new:
+            sql = "SELECT * FROM episodes ORDER BY episode_id"
+            self.assertEqual(old.execute(sql).fetchall(), new.execute(sql).fetchall())
+
+    def test_episode_spool_replays_identical_gzip_without_redownload(self):
+        import gzip
+        import io
+        raw = b"tconst\tparentTconst\tseasonNumber\tepisodeNumber\n"
+        raw += b"tt0959621\ttt0903747\t1\t1\n"
+        with patch.object(builder, "open_dataset", return_value=io.BytesIO(gzip.compress(raw))) as download:
+            with builder.episode_passes(builder.tsv, self.path.parent) as replay:
+                first, second = list(replay()), list(replay())
+            self.assertEqual(first, second)
+            self.assertEqual(first[0]["tconst"], EP)
+            download.assert_called_once_with("title.episode")
+
+    def test_new_ratings_and_mapping_changes_are_not_frozen(self):
+        def changed_source(name):
+            rows = list(source(name))
+            if name == "title.ratings":
+                rows[0]["averageRating"] = "9.2"
+                rows.append({"tconst":"tt1234571","averageRating":"8.8","numVotes":"100"})
+            if name == "title.basics":
+                rows.append({"tconst":"tt1234571","titleType":"tvEpisode","primaryTitle":"Fourth",
+                             "originalTitle":"Fourth","startYear":"2008"})
+            return iter(rows)
+        target = self.path.with_name("changed.sqlite")
+        builder.build_db(target, source=changed_source, min_rows=1, canaries=((PARENT, EP),))
+        with sqlite3.connect(target) as db:
+            self.assertEqual(db.execute("SELECT rating FROM episodes WHERE episode_id=?", (EP,)).fetchone(), (9.2,))
+            self.assertEqual(db.execute("SELECT rating,title FROM episodes WHERE episode_id='tt1234571'").fetchone(), (8.8,"Fourth"))
+
+    def native_fixture(self, target, modify=None):
+        import csv
+        import gzip
+        import io
+        import os
+        binary = os.getenv("IMDB_NATIVE_TEST_BINARY")
+        if not binary:
+            self.skipTest("compiled native test binary not provided")
+        def opener(name):
+            rows = list(source(name))
+            if modify:
+                rows = modify(name, rows)
+            fields = list(rows[0])
+            out = io.StringIO(newline="")
+            writer = csv.DictWriter(out, fieldnames=fields, delimiter="\t",
+                                    quoting=csv.QUOTE_NONE, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+            return io.BytesIO(gzip.compress(out.getvalue().encode("utf-8")))
+        return builder.build_native_db(target, opener=opener, binary=binary,
+                                       min_rows=1, canaries=((PARENT, EP),))
+
+    def test_native_full_row_parity_with_python(self):
+        target = self.path.with_name("native.sqlite")
+        self.assertEqual(self.native_fixture(target), (5,3,3))
+        with sqlite3.connect(self.path) as old, sqlite3.connect(target) as new:
+            self.assertEqual(old.execute("SELECT * FROM episodes ORDER BY episode_id").fetchall(),
+                             new.execute("SELECT * FROM episodes ORDER BY episode_id").fetchall())
+            self.assertEqual(new.execute("PRAGMA quick_check").fetchone(), ("ok",))
+            self.assertEqual(new.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall(),
+                             [("episodes",),("index_info",)])
+
+    def test_native_reversed_order_unicode_and_new_ratings(self):
+        def modify(name, rows):
+            if name == "title.ratings":
+                rows.append({"tconst":"tt1234571","averageRating":"8.8","numVotes":"100"})
+            if name == "title.basics":
+                rows.append({"tconst":"tt1234571","titleType":"tvEpisode","primaryTitle":"第四集 – Épisode",
+                             "originalTitle":"\u7b2c\u56db\u96c6","startYear":"2008"})
+            if name == "title.episode":
+                rows.reverse()
+            return rows
+        target = self.path.with_name("native-reversed.sqlite")
+        expected = self.path.with_name("python-reversed.sqlite")
+        self.native_fixture(target, modify)
+        builder.build_db(expected, source=lambda n:iter(modify(n,list(source(n)))),
+                         min_rows=1, canaries=((PARENT,EP),))
+        with sqlite3.connect(expected) as old, sqlite3.connect(target) as new:
+            sql = "SELECT * FROM episodes ORDER BY episode_id"
+            self.assertEqual(old.execute(sql).fetchall(), new.execute(sql).fetchall())
+
+    def test_native_corrupt_gzip_fails(self):
+        import gzip
+        import io
+        import os
+        import subprocess
+        binary = os.getenv("IMDB_NATIVE_TEST_BINARY")
+        if not binary:
+            self.skipTest("compiled native test binary not provided")
+        target = self.path.with_name("native-corrupt.sqlite")
+        with sqlite3.connect(target) as db:
+            db.executescript(builder.SCHEMA + builder.RAW_RATINGS_SCHEMA.replace("TEMP TABLE","TABLE"))
+        raw = gzip.compress(b"tconst\taverageRating\tnumVotes\ntt0959621\t9.1\t88702\n")
+        with self.assertRaises((RuntimeError, subprocess.CalledProcessError, BrokenPipeError)):
+            builder.native_phase(target, "ratings", io.BytesIO(raw[:-6]), binary)

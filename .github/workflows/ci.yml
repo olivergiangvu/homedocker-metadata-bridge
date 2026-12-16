@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "beta/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -23,9 +23,11 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile Python sources
-        run: python -m compileall -q bridge.py scripts tests
-      - name: Run offline unit tests
-        run: python -m unittest discover -s tests -v
+        run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py scripts tests
+      - name: Compile native refresh helper and run offline tests
+        run: |
+          g++ -std=c++17 -O3 -Wall -Wextra imdb_native.cpp -o /tmp/imdb-native -lsqlite3 -lz
+          IMDB_NATIVE_TEST_BINARY=/tmp/imdb-native python -m unittest discover -s tests -v
       - name: Validate production deployment helper syntax
         run: bash -n scripts/deploy_movie_logo_homedocker.sh
       - name: Validate Catalog staged deployment helper syntax
@@ -34,12 +36,17 @@ jobs:
         run: bash -n scripts/enable_catalog_bridge_homedocker.sh
       - name: Validate Collection source hotfix rollback helper syntax
         run: bash -n scripts/deploy_collection_rebind_homedocker.sh
+      - name: Validate beta deployment and refresh helpers
+        run: bash -n scripts/deploy_beta_homedocker.sh && bash -n scripts/install_imdb_refresh_homedocker.sh && bash -n scripts/deploy_stable_homedocker.sh
+      - name: Build self-contained image (no runtime test container)
+        run: docker build -t homedocker-metadata-bridge:ci .
       - name: Validate Docker Compose (no real credentials)
         env:
           SH_MANIFEST_URL: http://127.0.0.1:3232/placeholder-sh/manifest.json
           SH2_MANIFEST_URL: http://127.0.0.1:3232/placeholder-sh2/manifest.json
         run: docker compose -f compose.yml config -q
       - name: Smoke-test BusyBox healthcheck (no private upstreams)
+        if: "!startsWith(github.ref, 'refs/heads/beta/')"
         shell: bash
         run: |
           set -euo pipefail
@@ -70,8 +77,8 @@ jobs:
             exit 1
           fi
 
-  publish_v046:
-    # Owner-approved source-only Stable; never touches the running server.
+  publish_v050:
+    # Owner approved exact RC.5 runtime; stable publication only after CI.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'olivergiangvu/homedocker-metadata-bridge'
     needs: checks
     runs-on: ubuntu-latest
@@ -79,23 +86,34 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Publish exact qualified v0.4.6 source
+      - name: Publish exact qualified v0.5.0 source
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$(git hash-object bridge.py)" != fe7c3046017b2b7aeea4767073dba300b0a101a9 || "$(git hash-object compose.yml)" != 2bfdd971dd20d62f2504a399bc14942fe4bbc16f ]]; then
-            echo "Not the explicitly accepted v0.4.6 candidate; no publication."
-            exit 0
-          fi
-          test -s docs/releases/v0.4.6.md
-          if gh release view v0.4.6 >/dev/null 2>&1; then
+          if gh release view v0.5.0 >/dev/null 2>&1; then
             echo "Release exists; retain immutable release."
             exit 0
           fi
-          if git ls-remote --exit-code --tags origin refs/tags/v0.4.6 >/dev/null 2>&1; then
-            echo "Tag already exists without release; review manually."
+          while read -r expected file; do
+            if [[ "$(git hash-object "$file")" != "$expected" ]]; then
+              echo "Not the accepted stable source: $file; no publication."
+              exit 1
+            fi
+          done <<'HASHES'
+          93031edd873ad23d4252dc9a11f874e24ac5e2ce bridge.py
+          a85b950107896e6d2fb1f24121c5804aa2f1ecc8 compose.yml
+          c337f0fb0a39c9939ddd11efb3bc1a7132b3ba68 Dockerfile
+          7354f22e14ebdad104ebbf40682bae462eaa8da7 episode_ratings.py
+          d313cb3d116f418f92e5c345f752297cd0fd019a imdb_index_builder.py
+          4842b27b1a704f154eb8abc3124d4a2cb28047a3 refresh_scheduler.py
+          d6ace29cd88fc9aa3395ab6b2956bbc5568102e5 imdb_native.cpp
+          792a15014047b815e43eca68c7a466d783f39020 scripts/deploy_stable_homedocker.sh
+          HASHES
+          test -s docs/releases/v0.5.0.md
+          if git ls-remote --exit-code --tags origin refs/tags/v0.5.0 >/dev/null 2>&1; then
+            echo "Tag exists without release; review manually."
             exit 1
           fi
-          gh release create v0.4.6 --target "$GITHUB_SHA" --title "HomeDocker Unified Metadata Bridge v0.4.6 — Stable" --notes-file docs/releases/v0.4.6.md --latest
+          gh release create v0.5.0 --target "$GITHUB_SHA" --title "Metadata Aggregator for AIOStreams v0.5.0 — Stable" --notes-file docs/releases/v0.5.0.md --latest

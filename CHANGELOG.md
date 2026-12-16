@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 — Stable (2026-12-16)
+
+- Owner-approved RC.5 freeze: verified episode ratings, bounded raw/search/final caches and single-flight; no third-party source or Watch State changes.
+- One self-contained Docker image with native C++ IMDb refresh, compact schema-1 SQLite and persisted weekly retry/catch-up. No hard CPU/RAM quota; 64 PID guardrail. No host timer or retained dataset history.
+- HomeDocker RC.5: full refresh 186.746s, 885,584 rated rows, 94.80 MiB database, 474/474 sampled episodes, 56/56 repeat parity, 5.53ms warm median, 23.83 MiB post-audit Docker RAM, no OOM/restarts. 122 offline tests and native image CI passed. Timings observational; see [release notes](docs/releases/v0.5.0.md).
+- Stable promotion changes runtime version/image tag only; deployment/rollback helper preserves existing database and private configuration. Stable runtime activation is separately verified on host.
+
 ## 0.4.6 — Stable publication (2026-12-14)
 
 - Owner accepted the deployed hotfix; source SHA-256 and effective CPU/memory/PID limits matched the audited baseline. Version-only promotion and CI passed; [v0.4.6 Stable](https://github.com/olivergiangvu/homedocker-metadata-bridge/releases/tag/v0.4.6) is published. Existing HomeDocker runtime was not changed. See [release notes](docs/releases/v0.4.6.md).
