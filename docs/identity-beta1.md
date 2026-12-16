@@ -29,3 +29,20 @@ Beta 1A CI passed at 2ea3799c09813c0e15e823cb6ee42b2982d394f5, run 49784331374. 
 The explicit stdin live audit runs in the existing v1.0.3 container, uses local GETs for health, source state, ratings status and six metadata samples, and reads only the active SQLite snapshot. Normal local metadata requests can exercise existing upstream/cache behavior. No Trakt/TMDB requests by the diagnostic, no files written, no raw metadata or identity records emitted, no runtime module imports added. It checks settled active source configuration, same database/source/date state across the audit, one worker load per series under 50 repeated requests, 50 warm cache hits, pending-only output, and explicit invalidation. It measures revision preparation and total loader time separately from queue/cache bookkeeping latency, plus diagnostic process peak RSS. These are not full production response latency or cgroup peak. Poll timeout is cooperative, not hard cancellation; local HTTP socket timeout 15s. Read-only snapshot replacement races are tested with synthetic state changes; no forced production refresh or activation. Diagnostic scope is six series, not a new independent identity accuracy evaluation. The cache contains pending evidence only.
 
 Synthetic tests cover identity and state revisions, irrelevant artwork, policy/day changes, source/DB races, stale queued keys, malformed inputs, and a temporary read-only SQLite fixture. Shared external API limiter and runtime integration remain separate gates; no policy clearance or actual external calls. Live shadow results must be supplied by the owner before declaring qualification. No deployment, restart, source activation, schema change or production mutation.
+
+## Beta 1B — live acceptance 2026-12-16
+
+CI run 49784822500 completed successfully for 2f1d6723557037a53f7110b43b940a0616de82cf. Owner ran the hash-verified stdin diagnostic in the existing v1.0.3 candidate (d5725082abea7379e5f3a51553f21e7f951af478). Live shadow PASS. Six series, 290 pending candidates, six loads, zero duplicate loads, 554 joined requests including polling, 306 cached result accesses including first reads. Every initial 50-call burst had one queued and 49 inflight responses.
+
+| Series | Pending | Prepare ms | Loader ms | Request median ms | Warm hit median ms |
+|---|---:|---:|---:|---:|---:|
+| One Piece | 249 | 671.021 | 1700.858 | 0.0841 | 0.0301 |
+| Naruto Shippuden | 13 | 506.986 | 940.429 | 0.0792 | 0.0310 |
+| Demon Slayer | 28 | 81.574 | 145.148 | 0.0472 | 0.0437 |
+| Frieren | 0 | 76.830 | 120.345 | 0.0334 | 0.0329 |
+| Bleach | 0 | 310.971 | 370.083 | 0.0308 | 0.0339 |
+| Breaking Bad | 0 | 132.399 | 128.319 | 0.0381 | 0.0341 |
+
+Six cache entries, 42594 bytes (41.60 KiB, 8.12% of 512 KiB); explicit invalidation cleared all entries/bytes and advanced generation. Diagnostic peak process RSS 36528 KiB (35.67 MiB); elapsed 11.994s. Maximum observed request 3.6218ms (Naruto), hit 2.2177ms (Bleach), so sub-ms medians do not imply a sub-ms worst case. These are sequential diagnostic queue/cache timings, not full HTTP or concurrent-client latency. No new rating applied. No production module added, source activation or DB rebuild. Post-probe production health v1.0.3, same snapshot built_at 2026-12-16T07:18:03.355682+00:00, ready, min_votes 20, refresh phase success, RAM 32.59 MiB, CPU 0.06%, PIDs 4, OOMKilled false, RestartCount 0, Homer healthy. Post-probe Docker stats are not the peak combined cgroup usage. The actual source/DB race rejection was exercised in synthetic tests, not by forcing a live refresh.
+
+Beta 1A/B local shadow acceptance complete. Alpha 3 live network/policy gates, shared rate limiter and qualification of unreviewed candidates remain open.
