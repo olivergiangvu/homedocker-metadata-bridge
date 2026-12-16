@@ -62,19 +62,34 @@ def propose(meta, sid, rows, *, today, min_votes=20):
         return proposals, Counter(oversized_series=1)
     if type(min_votes) is not int or min_votes < 20:
         return proposals, Counter(invalid_policy=1)
+    # Scoped to a single proposal run: never retain provider titles across requests.
+    normalized = {}
+    def cached_key(value):
+        if not isinstance(value, str) or len(value) > MAX_TITLE:
+            return ""
+        if value not in normalized:
+            normalized[value] = key(value)
+        return normalized[value]
     by_id, by_slot, by_title = defaultdict(list), defaultdict(list), defaultdict(set)
+    row_slots = {}
     for row in rows:
         eid = row.get("episode_id")
         if row.get("parent_id") != sid or not isinstance(eid, str) or not er.IMDB_ID.fullmatch(eid) or eid == sid:
             return [], Counter(row_parent_or_id_conflict=1)
         by_id[eid].append(row)
-        by_slot[er.pair(row)].append(row)
+        ip = er.pair(row)
+        row_slots[eid] = ip
+        by_slot[ip].append(row)
         for name in (row.get("title"), row.get("original_title")):
-            k = key(name)
+            k = cached_key(name)
             if k:
                 by_title[k].add(eid)
-    pairs = Counter(er.pair(v) for v in videos if isinstance(v, dict))
-    names = Counter(key(v.get("title") or v.get("name")) for v in videos if isinstance(v, dict))
+    facts = [None if not isinstance(v, dict) else (
+        er.pair(v), cached_key(v.get("title") or v.get("name")),
+        explicit_ids(v), er.valid_rating(v.get("rating")),
+    ) for v in videos]
+    pairs = Counter(f[0] for f in facts if f is not None)
+    names = Counter(f[1] for f in facts if f is not None)
     # Track ownership in O(rows + videos), even for pathological repeated
     # titles or duplicate slots. -1 denotes competing claimants.
     claims = {}
@@ -88,16 +103,15 @@ def propose(meta, sid, rows, *, today, min_votes=20):
         previous = owners.setdefault(value, i)
         if previous != i:
             owners[value] = -1
-    for i, v in enumerate(videos):
-        if not isinstance(v, dict):
+    for i, fact in enumerate(facts):
+        if fact is None:
             continue
-        p = er.pair(v)
-        k = key(v.get("title") or v.get("name"))
+        p, k, ids, rated = fact
         if k:
             owner_for(title_owner, k, i)
-        for eid in explicit_ids(v):
+        for eid in ids:
             claim(eid, i)
-        if p and er.valid_rating(v.get("rating")):
+        if p and rated:
             owner_for(rated_owner, p, i)
     for k, owner in title_owner.items():
         for eid in by_title.get(k, ()):
@@ -109,10 +123,10 @@ def propose(meta, sid, rows, *, today, min_votes=20):
         if not isinstance(v, dict):
             stats["invalid_video"] += 1
             continue
-        if er.valid_rating(v.get("rating")):
+        p, k, ids, rated = facts[i]
+        if rated:
             stats["existing_rating_preserved"] += 1
             continue
-        p = er.pair(v)
         if not p or pairs[p] != 1:
             stats["invalid_or_duplicate_slot"] += 1
             continue
@@ -123,8 +137,6 @@ def propose(meta, sid, rows, *, today, min_votes=20):
         if not d or d > today or v.get("available") is False:
             stats["unverified_or_future_airing"] += 1
             continue
-        ids = explicit_ids(v)
-        k = key(v.get("title") or v.get("name"))
         title_ids = by_title.get(k, set())
         if len(ids) > 1 or sid in ids:
             stats["explicit_id_conflict"] += 1
@@ -146,7 +158,7 @@ def propose(meta, sid, rows, *, today, min_votes=20):
             stats["missing_or_ambiguous_imdb_id"] += 1
             continue
         row = rr[0]
-        ip = er.pair(row)
+        ip = row_slots[eid]
         if not ip or len(by_slot[ip]) != 1 or row.get("year") != d.year:
             stats["imdb_slot_or_year_conflict"] += 1
             continue
