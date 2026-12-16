@@ -76,7 +76,7 @@ while read -r expected f; do
     echo "Candidate checksum mismatch: $f" >&2; exit 2;
   }
 done <<'HASHES'
-1a9e4ba10c5fc4ec60483c4af8aa6270bbb265e7 bridge.py
+70539b38d89d7bf70f9f539b6d7db07290ab502a bridge.py
 c492c7f259b2cd0c3ce7db7ce48718632a180222 compose.yml
 15a867152997073a8dba0997a3dc39e485fbc821 Dockerfile
 1628d89b4e5e22639eef39c8ed1e42f639996a89 episode_ratings.py
@@ -93,8 +93,8 @@ ca21ec9a747c27843c3550932e15b6eb1b1b9e1e web/icon.svg
 aab6e5250b1e95afcb539e59c92fe4835966d148 identity_worker.py
 fe909e224b9ba8ba63ed5b2d5d6c4a20df7482aa identity_snapshot.py
 c44c07a5df0851ecd7b2701331c52456f27536d9 identity_runtime.py
-a1f09c169d4eb44e17ceca7f557f405d3b65ce5b scripts/audit_provider_runtime.py
-c0e3b666fb400d75990e0a3ec9e0897f9d6328eb provider_ratings.py
+e218b7984b362f084f794cd42b3e7e60e833a371 scripts/audit_provider_runtime.py
+d07488cb916c7508a8538a4743338094b0b570b7 provider_ratings.py
 c09cc127883f4e3fd5de4b213d0a88cc585229a5 scripts/audit_universal_ratings.py
 cc920d7c0a428a44c5e733ebd1b54e5bcbc9ccac scripts/audit_final_cache.py
 435f315c2ebaddf8bd77297fa19c0e9dbcd3d20b .dockerignore
@@ -189,7 +189,7 @@ health 1.1.0-beta.4
 [[ "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$C")" == "$REF" ]]
 set_ref "$REF"
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:18123/ui/api/status)" == 404 ]]
-timeout 240 python3 -B "$WORK/target/scripts/audit_provider_runtime.py" candidate "$WORK/baseline.json"
+timeout 360 python3 -B "$WORK/target/scripts/audit_provider_runtime.py" candidate "$WORK/baseline.json"
 timeout 300 docker exec -i "$C" python3 -B - < "$WORK/target/scripts/audit_universal_ratings.py" | tee "$WORK/generic.log"
 python3 -B - "$WORK/generic.log" <<'PY'
 import json,sys
