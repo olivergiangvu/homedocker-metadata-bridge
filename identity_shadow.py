@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import re
 import time
+import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
 
@@ -74,19 +75,36 @@ def propose(meta, sid, rows, *, today, min_votes=20):
                 by_title[k].add(eid)
     pairs = Counter(er.pair(v) for v in videos if isinstance(v, dict))
     names = Counter(key(v.get("title") or v.get("name")) for v in videos if isinstance(v, dict))
-    claims = defaultdict(set)
+    # Track ownership in O(rows + videos), even for pathological repeated
+    # titles or duplicate slots. -1 denotes competing claimants.
+    claims = {}
+    title_owner = {}
+    rated_owner = {}
+    def claim(eid, owner):
+        previous = claims.setdefault(eid, owner)
+        if previous != owner:
+            claims[eid] = -1
+    def owner_for(owners, value, i):
+        previous = owners.setdefault(value, i)
+        if previous != i:
+            owners[value] = -1
     for i, v in enumerate(videos):
         if not isinstance(v, dict):
             continue
         p = er.pair(v)
         k = key(v.get("title") or v.get("name"))
-        ids = explicit_ids(v) | by_title.get(k, set())
-        # A previously rated slot may own its local same-slot ID even without
-        # an explicit ID. Reserve it rather than double-assign it.
+        if k:
+            owner_for(title_owner, k, i)
+        for eid in explicit_ids(v):
+            claim(eid, i)
         if p and er.valid_rating(v.get("rating")):
-            ids |= {r["episode_id"] for r in by_slot.get(p, [])}
-        for eid in ids:
-            claims[eid].add(i)
+            owner_for(rated_owner, p, i)
+    for k, owner in title_owner.items():
+        for eid in by_title.get(k, ()):
+            claim(eid, owner)
+    for p, owner in rated_owner.items():
+        for row in by_slot.get(p, ()):
+            claim(row["episode_id"], owner)
     for i, v in enumerate(videos):
         if not isinstance(v, dict):
             stats["invalid_video"] += 1
@@ -132,7 +150,7 @@ def propose(meta, sid, rows, *, today, min_votes=20):
         if not ip or len(by_slot[ip]) != 1 or row.get("year") != d.year:
             stats["imdb_slot_or_year_conflict"] += 1
             continue
-        if claims[eid] != {i}:
+        if claims.get(eid) != i:
             stats["competing_sh_identity"] += 1
             continue
         if not qualified(row, min_votes):
@@ -201,7 +219,7 @@ def audit():
             print(label,json.dumps(dict(stats),sort_keys=True),"db_ms",round(db_ms,2),"match_ms",round(match_ms,2))
             for p in proposals[:3]:
                 print("CANDIDATE",json.dumps(p,sort_keys=True))
-        except (OSError, ValueError, TypeError, KeyError) as exc:
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
             print(label,"SKIP",type(exc).__name__)
     end = get("/ratings/status")
     if end.get("built_at") != status.get("built_at"):
