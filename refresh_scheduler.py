@@ -119,6 +119,9 @@ def tick(db, force=False, clock=time.time, runner=execute_builder):
         old = read_state(state_path)
         fresh = snapshot_fresh(db, weekly_slot(now)) if old.get("slot") != weekly_slot(now) and not force else False
         state = decision(old, now, fresh, force)
+        if state["phase"] == "success" and not db.is_file():
+            # A previously published snapshot was removed; bootstrap without waiting a week.
+            state = {"slot": weekly_slot(now), "attempts": 0, "phase": "retry", "next_at": int(now)}
         if state != old:
             save_state(state_path, state)
         if state["phase"] != "retry" or now < state["next_at"]:
