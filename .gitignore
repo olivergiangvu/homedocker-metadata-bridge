@@ -29,3 +29,6 @@ venv/
 coverage.xml
 .coverage
 htmlcov/
+
+# Local IMDb snapshots, lock files and incomplete builds
+/ratings-data/
