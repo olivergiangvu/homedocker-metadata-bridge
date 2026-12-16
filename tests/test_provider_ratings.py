@@ -100,4 +100,48 @@ class ProviderTests(unittest.TestCase):
         with patch.object(pr,"generation",return_value=(1,2,3,4)), patch.object(pr.POOL,"submit",return_value=f):
             self.assertEqual(pr.enrich(m,SID,"fixture",20,trakt_key="fixture",outcome=outcome),{"imdb":1})
         self.assertTrue(outcome["retry"])
+        self.assertEqual(outcome["retry_ttl"],60)
         self.assertEqual(m["videos"][0]["rating"],8.4)
+
+    def test_bounded_admission_wait_can_recover(self):
+        m,r,t,d=fixture()
+        f=Future()
+        f.set_result(({SID+":3:1":{"rating":8.4,"ratingSource":"imdb"}},False))
+        outcome={}
+        with patch.object(pr.GATE,"acquire",side_effect=[False,True]) as acquire, patch.object(pr.GATE,"release"), patch.object(pr,"generation",return_value=(1,2,3,4)), patch.object(pr.POOL,"submit",return_value=f):
+            self.assertEqual(pr.enrich(m,SID,"fixture",20,trakt_key="fixture",outcome=outcome),{"imdb":1})
+        self.assertEqual(acquire.call_count,2)
+        self.assertLessEqual(acquire.call_args.kwargs["timeout"],1.2)
+        self.assertFalse(outcome["retry"])
+
+    def test_cooldown_cannot_be_shortened_by_another_job(self):
+        with patch.dict(pr.COOLDOWN,{"tmdb":0.0}):
+            pr.cool("tmdb",300)
+            first=pr.COOLDOWN["tmdb"]
+            pr.cool("tmdb",30)
+            self.assertGreaterEqual(pr.COOLDOWN["tmdb"],first)
+            self.assertTrue(pr.cooling("tmdb"))
+
+    def test_optional_tmdb_cooldown_preserves_primary(self):
+        m,r,t,d=fixture()
+        t[0].update(rating=9.0,votes=20)
+        other=copy.deepcopy(m["videos"][0])
+        other.update(id=SID+":3:2",episode=2,title="Unmatched",name="Unmatched")
+        m["videos"].append(other)
+        class Client:
+            trakt_key="fixture"
+            tmdb_key="fixture"
+            deadline=float("inf")
+            degraded=False
+            calls=[]
+            def get(self,provider,path):
+                self.calls.append(provider)
+                if len(self.calls)==1:
+                    return {"ids":{"imdb":SID,"trakt":1,"tmdb":8}}
+                return [{"number":2,"episodes":t}]
+        c=Client()
+        with patch.object(pr,"cooling",side_effect=lambda provider:provider=="tmdb"):
+            plan=pr.resolve(m,SID,r,c,dt.date(2026,12,16),20,20,Future())
+        self.assertEqual(len(plan),1)
+        self.assertTrue(c.degraded)
+        self.assertEqual(c.calls,["trakt","trakt"])
