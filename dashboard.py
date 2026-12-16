@@ -265,6 +265,13 @@ def snapshot(b):
         enrich=dict(ENRICH)
         events=list(EVENTS)
         manifest=dict(MANIFEST)
+    store=b.get("SOURCE_STORE")
+    if store is not None:
+        for src in [store.active["primary"],*store.active["secondary"]]:
+            if src["id"] in providers:
+                providers[src["id"]]["name"]=src["name"]
+                providers[src["id"]]["enabled"]=src["enabled"]
+        providers={k:v for k,v in providers.items() if k in b["BASES"]}
     for r in requests.values():
         r["mean_ms"]=round(r.pop("sum_ms")/r["count"],2) if r["count"] else None
     enabled=b["EPISODE_RATINGS_ENABLED"]
