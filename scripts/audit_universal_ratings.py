@@ -104,8 +104,8 @@ def main():
             print(sid, "checked", checked, "missing", missing, "mismatch", mismatch,
                   "native", native, flush=True)
     print("SUMMARY", json.dumps(dict(counts), sort_keys=True), flush=True)
-    if min_votes != 1:
-        print("NOTE: explicit votes threshold still excludes ratings below", min_votes)
+    if min_votes != 20:
+        raise SystemExit("FAIL: expected owner-approved minimum votes = 20")
     if counts["missing"] or counts["mismatch"]:
         raise SystemExit("FAIL: expected eligible ratings missing or incorrect")
     if counts["non_doctor_series_checked"] < 3:
