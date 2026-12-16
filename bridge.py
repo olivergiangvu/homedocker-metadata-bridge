@@ -55,7 +55,8 @@ IDENTITY_SHADOW_ENABLED = os.getenv("IDENTITY_SHADOW_ENABLED", "0") == "1" and E
 # Reserve 1.5 MiB from the final layer only when the shadow feature is on.
 FINAL_CACHE_BYTES = (8 * 1024 * 1024) - (1536 * 1024 if IDENTITY_SHADOW_ENABLED else 0)
 FINAL_CACHE_TTL = 300
-FINAL_CACHE_MAX_ENTRY = 1024 * 1024
+# Admit large safe series responses within the unchanged total LRU budget.
+FINAL_CACHE_MAX_ENTRY = 2 * 1024 * 1024
 FINAL_CACHE_ENABLED = os.getenv("FINAL_CACHE_ENABLED", "1").lower() in ("1", "true", "yes")
 MAX_BODY = 4 * 1024 * 1024
 USER_AGENT = "HomeDockerMetadataBridge/0.1"
