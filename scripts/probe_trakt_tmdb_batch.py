@@ -1,7 +1,9 @@
 """Focused on-demand Trakt + TMDB season-batch experiment.
 Read-only: local IMDb ratings, no persistent mappings, no runtime changes.
 """
+import argparse
 import collections as C
+import copy
 import datetime as dt
 import getpass
 import hashlib
@@ -391,6 +393,91 @@ def rating_plan(meta,sid,rows,tr,tm,minimum=20):
     stats["total_projected_additions"]=len(plan)
     return stats,plan
 
+def full_trakt_episodes(seasons):
+    """Flatten a bounded full,episodes payload; never infer absent fields."""
+    if not isinstance(seasons,list) or len(seasons)>128:
+        raise ValueError("invalid Trakt season list")
+    seen=set()
+    episodes=[]
+    for season in seasons:
+        if not isinstance(season,dict) or type(season.get("number")) is not int or season["number"]<0 or season["number"] in seen:
+            raise ValueError("invalid Trakt season number")
+        n=season["number"]
+        seen.add(n)
+        es=season.get("episodes")
+        if not isinstance(es,list) or any(not isinstance(e,dict) or e.get("season")!=n or
+                not isinstance(e.get("ids"),dict) or "first_aired" not in e or
+                "rating" not in e or "votes" not in e for e in es):
+            raise ValueError("full episode fields unavailable")
+        episodes.extend(es)
+        if len(episodes)>4000:
+            raise ValueError("episode bound")
+    return episodes
+
+def apply_detached(meta,plan):
+    """Exercise the response application path, without publishing or mutation."""
+    result=copy.deepcopy(meta)
+    applied=0
+    for v in result["videos"]:
+        item=plan.get(v.get("id"))
+        if item is None:
+            continue
+        if rated(v.get("rating")) or v.get("available") is False or set(item)!={"rating","ratingSource"} or not rated(item["rating"]) or item["ratingSource"] not in ("imdb","trakt","tmdb"):
+            raise ValueError("unsafe plan")
+        v.update(item)
+        applied+=1
+    if applied!=len(plan):
+        raise ValueError("plan count mismatch")
+    return result
+
+def run_fast():
+    active=subprocess.check_output(["sudo","docker","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',CONTAINER],text=True).strip()
+    if active!=BASELINE:
+        raise ValueError("active revision")
+    initial=state()
+    tk=getpass.getpass("Trakt Client ID (hidden): ").strip()
+    if not tk:
+        raise ValueError("credential required")
+    api=API(tk,"")
+    total=C.Counter()
+    for label,sid,selected in SAMPLES:
+        started=time.monotonic()
+        meta=fetch(BASE+"/meta/series/"+sid+".json")["meta"]
+        snap=local_snapshot(sid)
+        if snap["built_at"]!=initial[0]:
+            raise ValueError("DB changed")
+        show=api.get("trakt","/shows/"+sid)
+        if ids(show).get("imdb")!=sid or not num(ids(show).get("trakt")):
+            raise ValueError("unverified parent")
+        seasons=api.get("trakt",f"/shows/{ids(show)['trakt']}/seasons?extended=full,episodes")
+        tr=full_trakt_episodes(seasons)
+        # First reproduce the earlier sampled scope, then expand to the whole
+        # returned show without further provider calls. Include specials as
+        # competing claims in the full-show plan, not as rating targets.
+        start=time.monotonic()
+        sampled=[e for e in tr if e["season"] in selected]
+        ss,_=rating_plan(meta,sid,snap["rows"],sampled,[],20)
+        fs,plan=rating_plan(meta,sid,snap["rows"],tr,[],20)
+        out=apply_detached(meta,plan)
+        restored=copy.deepcopy(out)
+        for original,new in zip(meta["videos"],restored["videos"]):
+            if original.get("id") in plan:
+                for k in ("rating","ratingSource"):
+                    if k in original: new[k]=original[k]
+                    else: new.pop(k,None)
+        if restored!=meta:
+            raise AssertionError("non-rating parity")
+        engine_ms=(time.monotonic()-start)*1000
+        if state()!=initial or local_snapshot(sid)["token"]!=snap["token"] or fetch(BASE+"/meta/series/"+sid+".json")["meta"]!=meta:
+            raise ValueError("snapshot changed")
+        total.update(fs)
+        print("FAST",label,json.dumps(dict(fs,sampled_additions=ss["total_projected_additions"],
+              full_show_rows=len(tr),engine_ms=round(engine_ms,1),series_ms=round((time.monotonic()-started)*1000,1),
+              detached_applied=len(plan),non_rating_parity=True),sort_keys=True),flush=True)
+    print("SUMMARY",json.dumps(dict(total,api_calls=dict(api.calls),api_ms={k:round(v,1) for k,v in api.ms.items()},
+          production_ratings_applied=0),sort_keys=True))
+    print("DETACHED APPLICATION ONLY — no runtime changes")
+
 def run():
     active=subprocess.check_output(["sudo","docker","inspect","--format",'{{index .Config.Labels "org.opencontainers.image.revision"}}',CONTAINER],text=True).strip()
     if active!=BASELINE:
@@ -474,7 +561,10 @@ def run():
 
 if __name__=="__main__":
     try:
-        run()
+        parser=argparse.ArgumentParser(description=__doc__)
+        parser.add_argument('--fast',action='store_true',help='whole-show Trakt, detached application, no TMDB')
+        args=parser.parse_args()
+        (run_fast if args.fast else run)()
     except (KeyboardInterrupt,EOFError):
         raise SystemExit("Cancelled")
     except Exception as e:
