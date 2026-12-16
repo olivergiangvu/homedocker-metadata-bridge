@@ -33,6 +33,8 @@ def split_url(value, manifest=True):
         raise ConfigError("Invalid URL") from None
     if u.scheme not in ("http","https") or not u.hostname or u.username or u.password or u.query or u.fragment or "\\" in value:
         raise ConfigError("Use HTTP(S) URL without authority credentials, query or fragment")
+    if manifest and (u.port or (443 if u.scheme=="https" else 80)) in (18123,18124):
+        raise ConfigError("Do not use the aggregator listeners as a source")
     if manifest and not u.path.endswith("/manifest.json"):
         raise ConfigError("URL must end in /manifest.json")
     if not manifest and u.path not in ("","/"):
@@ -160,8 +162,9 @@ class Store:
             r=record(x["id"],x.get("name"),x.get("url"),x.get("enabled"))
             if r["url"] in urls: raise ConfigError("Duplicate source URL")
             ids.add(r["id"]);urls.add(r["url"]);secondary.append(r)
+        allowed=self.allowed()
         for r in [primary,*secondary]:
-            if url_origin(r["url"]) not in self.allowed():
+            if url_origin(r["url"]) not in allowed:
                 raise ConfigError("Source origin is not approved on this host")
         base=c.get("addon_base","")
         if not isinstance(base,str): raise ConfigError("Invalid addon base")
@@ -218,7 +221,7 @@ class Store:
                         "capability":"canonical" if x["id"]=="sh" else "verified legacy enrichment" if x["id"]=="tvdb" else "catalog/search"}
             return {"primary":safe(c["primary"]),"secondary":[safe(x) for x in c["secondary"]],
                     "addon_manifest":c["addon_base"]+"/manifest.json" if c["addon_base"] else None,
-                    "revision":fingerprint(c),"pending_restart":c!=self.active,"activation_error":self.activation_error,"max_secondary":MAX_SECONDARY}
+                    "revision":fingerprint(c),"pending_restart":any(c[k]!=self.active[k] for k in ("primary","secondary")),"activation_error":self.activation_error,"max_secondary":MAX_SECONDARY}
 
     def change(self,action):
         # Optimistic revision + mutex prevents concurrent lost edits. No in-flight config mutation.
