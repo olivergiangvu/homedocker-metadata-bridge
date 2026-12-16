@@ -49,13 +49,17 @@ class RatingTests(unittest.TestCase):
         meta = {"id": parent, "videos": videos}
         before = copy.deepcopy(meta)
         stats = er.enrich(meta, parent, path or self.path, today=TODAY)
-        # Every other field and the order/length must remain byte-for-byte equivalent.
+        # Only rating and its provenance may change; everything else stays intact.
         cleaned = copy.deepcopy(meta)
         for old, new in zip(before["videos"], cleaned["videos"]):
             if "rating" not in old:
                 new.pop("rating", None)
             else:
                 new["rating"] = old["rating"]
+            if "ratingSource" not in old:
+                new.pop("ratingSource", None)
+            else:
+                new["ratingSource"] = old["ratingSource"]
         self.assertEqual(before, cleaned)
         return stats
 
@@ -141,3 +145,37 @@ class RatingTests(unittest.TestCase):
         self.assertEqual(self.check([v], parent="tt0000002")["unverified_title_year"], 1)
         v = self.video(id="tt0141842:1:1", title="The Sopranos", released="2000-01-10")
         self.assertEqual(self.check([v], parent="tt0141842")["year_conflict"], 1)
+
+    def test_imdb_attribution_for_added_rating_only(self):
+        v = self.video(ratings=[{"value":"TV-MA","system":"US"}])
+        self.assertEqual(self.check([v])["added"], 1)
+        self.assertEqual(v["rating"], 9.1)
+        self.assertEqual(v["ratingSource"], "imdb")
+        self.assertEqual(v["ratings"], [{"value":"TV-MA","system":"US"}])
+
+    def test_native_rating_unknown_source_stays_unknown(self):
+        v = self.video(rating=8.1)
+        self.check([v])
+        self.assertNotIn("ratingSource", v)
+
+    def test_native_rating_known_source_preserved(self):
+        v = self.video(rating=8.1, ratingSource="tmdb")
+        self.check([v])
+        self.assertEqual(v["ratingSource"], "tmdb")
+        self.assertEqual(v["rating"], 8.1)
+
+    def test_rejected_episode_never_attributed(self):
+        v = self.video(title="Wrong title")
+        self.check([v])
+        self.assertNotIn("ratingSource", v)
+
+    def test_replaced_invalid_rating_gets_actual_source(self):
+        v = self.video(rating=0, ratingSource="tmdb")
+        self.assertEqual(self.check([v])["added"], 1)
+        self.assertEqual(v["ratingSource"], "imdb")
+        self.assertEqual(v["rating"], 9.1)
+
+    def test_unavailable_index_never_adds_provenance(self):
+        v = self.video()
+        self.check([v], path=self.path.with_name("absent.sqlite"))
+        self.assertNotIn("ratingSource", v)
