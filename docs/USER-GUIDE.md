@@ -6,6 +6,10 @@
 
 Open the private /ui/ on loopback 18124 through an SSH tunnel, or a GET-only trusted LAN monitoring proxy. Pages show actual observed provider status, bounded caches and latency buckets, IMDb index/scheduler state, system counters and effective flags. Monitoring does not fetch upstream manifests or persist metric history; visible-tab polling every ten seconds stops when hidden. Auto follows device theme, explicit Light/Dark is browser-local. Latency buckets are approximate; cgroup memory includes file cache and block devices must not be summed as physical writes. Some historical refresh metrics and Docker restart count are unavailable without new instrumentation.
 
+## Configuration
+
+Use the Configuration page through the SSH tunnel for changes. Unlock with the existing administrator token. Ratings, Providers, Catalog, Cache & upstream and Runtime tabs separate editable settings from effective policy. Edit values across tabs, Save draft, then Apply to briefly restart the existing container. Reset edits removes local changes; Discard draft removes saved unapproved settings. Test saved provider credentials without exposing them. The private runtime-config.json is authoritative after bootstrap; runtime.env is generated in /data, not the host .env. Keep both private (0600) and retain them on recreation. LAN mode is read-only. Do not edit generated files or share keys. Fixed scheduler time and memory/concurrency guardrails are not editable.
+
 ## Sources & Manifest
 
 The existing addon URL is copyable; change Endpoint settings only if the reachable origin changes. Source edits regenerate manifest content at the same URL/ID; AIOStreams may need to reload its cached manifest.
@@ -35,6 +39,10 @@ The default minimum is 20 IMDb votes. Generic episode titles are matched only wh
 Monday 04:20 UTC+07, three attempts per cycle, 30-minute retry, persisted catch-up. Old validated snapshot remains readable until atomic replacement. /ratings/status and /ratings/refresh/status are read-only. Manual refresh for intentional maintenance only: docker exec homedocker-metadata-bridge python3 -B /app/refresh_scheduler.py --run-now. Never run it during deployment or merely to promote a release. IMDb datasets are subject to non-commercial terms.
 
 ## Updates and rollback
+
+For qualified beta.6 (5159dcae8a59eaffa6e11ab4f1489911515104f9), use `scripts/deploy_v110_stable_homedocker.sh` from the exact CI-qualified v1.1.0 revision. It checks persistent managed configuration, preserves source/DB/private state, validates live coverage and rolls back to beta.6 on failure. Do not use the historical helpers for this promotion. Older deployments need their appropriate migration path. No re-entry of provider credentials or IMDb rebuild. Avoid UI changes during upgrade.
+
+### Historical v1.0.x procedure
 
 For an existing verified image-based installation with ready schema-1 database and unchanged private Compose layout, resolve the exact immutable release commit. The same v1.0 helper activates stable or restores it from a later compatible candidate. Run in Bash on the host:
 
