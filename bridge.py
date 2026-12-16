@@ -1315,7 +1315,7 @@ def enrich_series_detail(meta, media_id, *, anime_route=False):
             if outcome.get("retry"):
                 trace = getattr(DETAIL_TRACE, "value", None)
                 if trace is not None:
-                    trace["deadline"] = min(trace["deadline"], time.monotonic() + 5)
+                    trace["deadline"] = min(trace["deadline"], time.monotonic() + outcome.get("retry_ttl", 5))
             LOG.info("Provider resolver result=%s retry=%s additions=%d",
                 outcome.get("reason", "unknown"), bool(outcome.get("retry")), sum(added.values()))
             if added:
