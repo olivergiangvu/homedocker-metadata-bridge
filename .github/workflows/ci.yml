@@ -34,7 +34,15 @@ jobs:
           set -euo pipefail
           helper=scripts/deploy_v103_homedocker.sh
           count=13
-          if [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-config ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-ui ]]; then
+            helper=scripts/deploy_ui_beta_homedocker.sh
+            count=23
+            bash -n "$helper"
+            test "$(git hash-object provider_ratings.py)" = d07488cb916c7508a8538a4743338094b0b570b7
+            test "$(git hash-object runtime_config.py)" = 9fe53a696cbd4471066cb503b55d115aca483be5
+            test "$(git hash-object dashboard.py)" = 37c3ff86d6614b2bb9bbdab34a81e491fdc32c52
+            test "$(git hash-object source_config.py)" = 5bc489dfa08d9d6483c33d2d1090859cec982921
+          elif [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-config ]]; then
             helper=scripts/deploy_config_beta_homedocker.sh
             count=23
             bash -n "$helper"
@@ -83,6 +91,7 @@ jobs:
         run: |
           node --check web/app.js
           node tests/test_theme.js
+          if test -f tests/test_config_ui.js; then node tests/test_config_ui.js; fi
       - name: Validate production deployment helper syntax
         run: bash -n scripts/deploy_movie_logo_homedocker.sh
       - name: Validate Catalog staged deployment helper syntax
