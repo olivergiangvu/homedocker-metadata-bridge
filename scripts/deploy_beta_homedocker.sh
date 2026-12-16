@@ -69,6 +69,7 @@ NEW_COMPOSE="$(blob "$CF.beta-new")"
    "$OLD_BRIDGE" == 7382d9f7ea75f8baa2f688f7dccc9c147ec9fc5e ||
    "$OLD_BRIDGE" == 1b9d0fb42991bc93e1558874b258e884cd766f5f ||
    "$OLD_BRIDGE" == 84998baa7793bdecb9858864025128de51cbd9d9 ||
+   "$OLD_BRIDGE" == 172c31d19223c31c63ea2312610c06061cb9f722 ||
    "$OLD_BRIDGE" == "$NEW_BRIDGE" ]] || {
   printf 'Unknown local source; stopped before replacing it. bridge=%s compose=%s\n' "$OLD_BRIDGE" "$OLD_COMPOSE" >&2; exit 2;
 }
@@ -119,7 +120,7 @@ if new != s:
 PY
 compose config -q
 compose up -d --no-deps --force-recreate "$SERVICE"
-health 0.5.0-beta.3
+health 0.5.0-rc.1
 curl -fsS http://127.0.0.1:18123/ratings/status |
   python3 -B -c 'import json,sys; s=json.load(sys.stdin); print(json.dumps(s)); assert s["enabled"] and s["status"]=="ready"'
 curl -fsS http://127.0.0.1:18123/cache/status | python3 -B -c 'import json,sys; print(json.dumps(json.load(sys.stdin)))'
@@ -127,4 +128,4 @@ printf '%s\n' "$REF" > "$ROOT/ratings-data/deployed-ref"
 SWAPPED=0
 trap - ERR
 printf 'Deployed commit=%s\nbridge blob=%s\ncompose blob=%s\n' "$REF" "$(blob bridge.py)" "$(blob "$CF")"
-echo "Beta health passed; live rating, catalog, latency and client acceptance still required."
+echo "Release candidate health passed; live rating, catalog, latency and client acceptance still required."
