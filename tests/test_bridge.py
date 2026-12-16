@@ -749,7 +749,7 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(payload["meta"]["videos"][0]["id"], "tmdb:331912:1:4")
         self.assertEqual(payload["meta"]["videos"][0]["released"], "2026-09-10T00:00:00Z")
         self.assertEqual(series["name"], "Cause of Death")
-        self.assertEqual(manifest["version"], "0.4.6")
+        self.assertEqual(manifest["version"], "0.5.0-beta.1")
         self.assertFalse(any(r == "watch_state" for r in manifest["resources"]))
 
     def test_year_hint_off_or_conflicting_is_unchanged(self):
@@ -804,8 +804,8 @@ class BridgeTest(unittest.TestCase):
                 manifest = self.get("/manifest.json")
                 health = self.get("/health")
             self.assertEqual(manifest["id"], "com.homedocker.metadata-bridge")
-            self.assertEqual(manifest["version"], "0.4.6")
-            self.assertEqual(health["version"], "0.4.6")
+            self.assertEqual(manifest["version"], "0.5.0-beta.1")
+            self.assertEqual(health["version"], "0.5.0-beta.1")
             self.assertEqual(any(isinstance(r, dict)
                 and r.get("name") == "meta" and r.get("idPrefixes") == ["tch:"]
                 for r in manifest["resources"]), english)
