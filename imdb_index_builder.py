@@ -225,8 +225,7 @@ def refresh(target, compact_only=False):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print("another IMDb refresh is running; skip", flush=True)
-            return
+            raise RuntimeError("another IMDb refresh is running; retry later")
         if compact_only:
             if not target.is_file():
                 raise ValueError("no existing index to compact")
