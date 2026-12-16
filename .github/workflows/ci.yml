@@ -34,7 +34,13 @@ jobs:
           set -euo pipefail
           helper=scripts/deploy_v103_homedocker.sh
           count=13
-          if [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-on-demand ]]; then
+          if grep -Fxq 'VERSION = "1.1.0"' bridge.py; then
+            helper=scripts/deploy_v110_homedocker.sh
+            count=22
+            bash -n "$helper"
+            test "$(git hash-object provider_ratings.py)" = d07488cb916c7508a8538a4743338094b0b570b7
+            test "$(git hash-object scripts/deploy_provider_beta_homedocker.sh)" = d2d0b6bb19f1ecc9f751e9faff03c86d6e668e88
+          elif [[ "$GITHUB_REF" == refs/heads/beta/v1.1.0-on-demand ]]; then
             test "$(git hash-object scripts/deploy_v103_homedocker.sh)" = 9782b385a3038ad3d63813842fccc2d0b5c147c4
             helper=scripts/deploy_provider_beta_homedocker.sh
             count=22
@@ -66,8 +72,8 @@ jobs:
       - name: Compile Python sources
         run: python -m compileall -q bridge.py episode_ratings.py imdb_index_builder.py refresh_scheduler.py dashboard.py source_config.py identity_shadow.py identity_worker.py identity_snapshot.py identity_runtime.py scripts tests
       - name: Compile on-demand resolver
-        if: github.ref == 'refs/heads/beta/v1.1.0-on-demand'
-        run: python -m py_compile provider_ratings.py
+        run: |
+          if test -f provider_ratings.py; then python -m py_compile provider_ratings.py; fi
       - name: Compile native refresh helper and run offline tests
         run: |
           g++ -std=c++17 -O3 -Wall -Wextra imdb_native.cpp -o /tmp/imdb-native -lsqlite3 -lz
