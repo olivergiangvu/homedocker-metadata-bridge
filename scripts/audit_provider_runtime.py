@@ -33,8 +33,17 @@ else:
     total=collections.Counter()
     for sid,expected in SAMPLES.items():
         meta,cold=get("/meta/series/"+sid+".json")
-        v=copy.deepcopy(meta["meta"])
         old=baseline[sid]
+        def count_additions(payload):
+            videos=payload["meta"]["videos"]
+            return sum(not rated(a) and rated(b) for a,b in zip(old["videos"],videos))
+        if count_additions(meta)<MIN_LIVE[sid]:
+            # One retry after transient result TTL and ordinary provider cooldown.
+            # Do not clear the cache, relax identity gates, or retry indefinitely.
+            print("RETRY",sid,"initial_additions",count_additions(meta),flush=True)
+            time.sleep(35)
+            meta,cold=get("/meta/series/"+sid+".json")
+        v=copy.deepcopy(meta["meta"])
         counts=collections.Counter()
         assert len(old["videos"])==len(v["videos"])
         for a,b in zip(old["videos"],v["videos"]):
