@@ -102,16 +102,29 @@ def run():
     status,_=fetch(BASE+"/ratings/status")
     if health.get("version")!="1.0.3" or status.get("min_votes")!=20 or status.get("status")!="ready":
         raise SystemExit("Expected v1.0.3 with ready 20-vote index")
-    tk=getpass.getpass("Own Trakt Client ID: ").strip()
-    mk=getpass.getpass("Own TMDB API Read Access Token (Bearer): ").strip()
+    tk=getpass.getpass("Own Trakt Client ID (hidden; paste and Enter): ").strip()
+    mk=getpass.getpass("Own TMDB API Key v3 OR Read Access Token (hidden): ").strip()
     if mk.lower().startswith("bearer "):
         mk = mk[7:].strip()
     if not tk or not mk:
         raise SystemExit("Both read-only application credentials required")
-    if re.fullmatch(r"[0-9a-fA-F]{32}", mk):
-        raise SystemExit("TMDB: this looks like a v3 API key, not the API Read Access Token (Bearer). Copy the token from TMDB API settings.")
-    th={"trakt-api-key":tk,"trakt-api-version":"2","Content-Type":"application/json","User-Agent":"HomeDocker-Identity-Research/0.2"}
-    mh={"Authorization":"Bearer "+mk,"Accept":"application/json"}
+    th={"trakt-api-key":tk,"trakt-api-version":"2","Content-Type":"application/json","User-Agent":"HomeDocker-Identity-Research/0.3"}
+    v3=bool(re.fullmatch(r"[0-9a-fA-F]{32}",mk))
+    print("TMDB authentication mode:", "API Key v3" if v3 else "Bearer token")
+    def tmdb_fetch(url):
+        from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+        u=urlsplit(url)
+        if u.scheme!="https" or u.netloc!="api.themoviedb.org" or not u.path.startswith("/3/"):
+            raise ValueError("Unexpected TMDB endpoint")
+        headers={"Accept":"application/json"}
+        if v3:
+            q=parse_qsl(u.query,keep_blank_values=True)
+            if any(k=="api_key" for k,_ in q):
+                raise ValueError("Duplicate TMDB credential")
+            url=urlunsplit(u._replace(query=urlencode(q+[("api_key",mk)])))
+        else:
+            headers["Authorization"]="Bearer "+mk
+        return fetch(url,headers)
     for label,sid,selected in SAMPLES:
         try:
             payload,_=fetch(BASE+"/meta/series/"+sid+".json")
@@ -150,7 +163,7 @@ def run():
                 continue
             eps,_=fetch(f"https://api.trakt.tv/shows/{tid}/seasons/1?extended=full",th)
             external=group(eps,pair)
-            parent,_=fetch("https://api.themoviedb.org/3/find/"+sid+"?external_source=imdb_id&language=en-US",mh)
+            parent,_=tmdb_fetch("https://api.themoviedb.org/3/find/"+sid+"?external_source=imdb_id&language=en-US")
             shows=parent.get("tv_results",[])
             if len(shows)!=1:
                 print("TMDB parent missing or ambiguous; skip")
@@ -177,7 +190,7 @@ def run():
                 if not released(v) or (row.get("votes") or 0)<20 or not row.get("rating"):
                     result["local_unqualified"]+=1
                     continue
-                found,ms=fetch("https://api.themoviedb.org/3/find/"+eid+"?external_source=imdb_id&language=en-US",mh)
+                found,ms=tmdb_fetch("https://api.themoviedb.org/3/find/"+eid+"?external_source=imdb_id&language=en-US")
                 matches=found.get("tv_episode_results",[])
                 if len(matches)!=1:
                     result["tmdb_missing_or_ambiguous"]+=1
@@ -225,4 +238,7 @@ def run():
     print("RESEARCH ONLY. No ratings applied; provider agreement does not guarantee independent provenance.")
 
 if __name__=="__main__":
-    run()
+    try:
+        run()
+    except (KeyboardInterrupt, EOFError):
+        raise SystemExit("\nCancelled. No ratings applied.")
