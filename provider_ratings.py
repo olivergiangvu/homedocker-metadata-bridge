@@ -6,6 +6,7 @@ import collections as C
 import copy
 import datetime as dt
 import json
+import logging
 import math
 import os
 import re
@@ -28,6 +29,7 @@ MAX_BODY=8*1024*1024
 GATE=threading.BoundedSemaphore(1)
 POOL=ThreadPoolExecutor(max_workers=1,thread_name_prefix="rating-resolver")
 COOLDOWN={"trakt":0.0,"tmdb":0.0}
+LOG=logging.getLogger("provider_ratings")
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
@@ -327,8 +329,11 @@ class Client:
         self.opener=urllib.request.build_opener(NoRedirect)
         self.remaining_bytes=MAX_BODY
         self.calls=0
+        self.degraded=False
     def get(self,provider,path):
         if self.calls>=4 or time.monotonic()>=self.deadline or time.monotonic()<COOLDOWN[provider]:
+            self.degraded=True
+            LOG.info("Provider resolver event=budget_or_cooldown provider=%s",provider)
             raise TimeoutError("provider budget")
         h={"Accept":"application/json","Accept-Encoding":"identity","User-Agent":"HomeDocker-Metadata/1.1"}
         if provider=="trakt":
@@ -358,13 +363,17 @@ class Client:
                     data.extend(chunk)
             return json.loads(data)
         except urllib.error.HTTPError as exc:
+            self.degraded=True
+            LOG.warning("Provider resolver event=http_error provider=%s status=%d",provider,exc.code)
             if exc.code in (401,403): COOLDOWN[provider]=time.monotonic()+300
             elif exc.code==429:
                 retry=exc.headers.get("Retry-After","60")
                 COOLDOWN[provider]=time.monotonic()+max(60,int(retry) if retry.isascii() and retry.isdigit() and len(retry)<9 else 60)
             else: COOLDOWN[provider]=time.monotonic()+30
             raise ValueError("provider HTTP failure") from None
-        except Exception:
+        except Exception as exc:
+            self.degraded=True
+            LOG.warning("Provider resolver event=request_failed provider=%s kind=%s",provider,type(exc).__name__)
             COOLDOWN[provider]=time.monotonic()+30
             raise ValueError("provider unavailable") from None
 
@@ -384,7 +393,9 @@ def resolve(meta,sid,rows,client,today,minimum,imdb_minimum,primary):
                 return {}
             seasons=client.get("trakt",f"/shows/{si['trakt']}/seasons?extended=full,episodes")
             tr=full_trakt_episodes(seasons)
-        except Exception:
+        except Exception as exc:
+            client.degraded=True
+            LOG.warning("Provider resolver event=trakt_resolution_failed kind=%s",type(exc).__name__)
             tr=[];seasons=[];mid=None
     _,plan=rating_plan(meta,sid,rows,tr,[],minimum,today=today,imdb_minimum=imdb_minimum)
     primary.set_result(plan)
@@ -422,7 +433,9 @@ def resolve(meta,sid,rows,client,today,minimum,imdb_minimum,primary):
         if not isinstance(tm,list) or any(not isinstance(e,dict) or e.get("season_number")!=n or (e.get("show_id") is not None and e["show_id"]!=mid) for e in tm): return plan
         _,combined=rating_plan(meta,sid,rows,tr,tm,minimum,today=today,imdb_minimum=imdb_minimum)
         return combined
-    except Exception:
+    except Exception as exc:
+        client.degraded=True
+        LOG.warning("Provider resolver event=tmdb_resolution_failed kind=%s",type(exc).__name__)
         return plan
 
 def _job(meta,sid,path,token,today,minimum,imdb_minimum,trakt,tmdb,deadline,primary):
@@ -430,39 +443,60 @@ def _job(meta,sid,path,token,today,minimum,imdb_minimum,trakt,tmdb,deadline,prim
         rows=[dict(r) for r in db.execute(
             "SELECT parent_id,episode_id,season,episode,title,original_title,year,rating,votes FROM episodes WHERE parent_id=? LIMIT ?",(sid,MAX_ROWS+1))]
     if len(rows)>MAX_ROWS or generation(path)!=token:
-        return {}
-    return resolve(meta,sid,rows,Client(trakt,tmdb,deadline),today,minimum,imdb_minimum,primary)
+        return {},True
+    client=Client(trakt,tmdb,deadline)
+    plan=resolve(meta,sid,rows,client,today,minimum,imdb_minimum,primary)
+    return plan,client.degraded
 
-def enrich(meta,sid,path,imdb_minimum,*,trakt_key,tmdb_key="",minimum=20,budget=4.0):
-    """Synchronous on-demand result within a bounded caller wait.
-    A timed-out network operation may finish in the sole worker but can never
-    mutate live metadata. No queued jobs and no retry loop.
-    """
-    if not (trakt_key or tmdb_key) or not imdb(sid) or not GATE.acquire(blocking=False):
+def enrich(meta,sid,path,imdb_minimum,*,trakt_key,tmdb_key="",minimum=20,budget=4.0,outcome=None):
+    """Keep caller bounded; distinguish a transient miss from a genuine no-match."""
+    status=outcome if outcome is not None else {}
+    status["retry"]=False
+    status["reason"]="disabled"
+    if not (trakt_key or tmdb_key) or not imdb(sid):
         return C.Counter()
     handed=False
+    acquired=False
     try:
         deadline=time.monotonic()+budget
         today=dt.datetime.now(dt.timezone.utc).date()
         p=projection(meta,sid)
-        if not p or not missing(p,sid,today): return C.Counter()
+        if not p:
+            status.update(reason="projection_rejected")
+            LOG.info("Provider resolver event=projection_rejected")
+            return C.Counter()
+        if not missing(p,sid,today):
+            status.update(reason="no_eligible")
+            return C.Counter()
+        if not GATE.acquire(blocking=False):
+            status.update(retry=True,reason="busy")
+            LOG.info("Provider resolver event=busy")
+            return C.Counter()
+        acquired=True
         token=generation(path)
         primary=Future()
         f=POOL.submit(_job,p,sid,path,token,today,minimum,imdb_minimum,trakt_key,tmdb_key,deadline-.1,primary)
         handed=True
         f.add_done_callback(lambda _:GATE.release())
         try:
-            plan=f.result(timeout=max(0,deadline-time.monotonic()))
+            plan,degraded=f.result(timeout=max(0,deadline-time.monotonic()))
+            status.update(retry=degraded,reason="provider_degraded" if degraded else "complete")
         except TimeoutError:
+            status.update(retry=True,reason="deadline")
+            LOG.info("Provider resolver event=deadline")
             plan=primary.result() if primary.done() else {}
-        if not plan or generation(path)!=token or dt.datetime.now(dt.timezone.utc).date()!=today or projection(meta,sid)!=p:
+        if generation(path)!=token or dt.datetime.now(dt.timezone.utc).date()!=today or projection(meta,sid)!=p:
+            status.update(retry=True,reason="generation_changed")
             return C.Counter()
-        # Validate the entire rating-only plan before any mutation.
+        if not plan:
+            LOG.info("Provider resolver event=%s additions=0",status["reason"])
+            return C.Counter()
         byid=group(meta["videos"],lambda v:v.get("id"))
         targets=[]
         for vid,item in plan.items():
             v=unique(byid,vid)
             if v is None or rated(v.get("rating")) or v.get("available") is False or set(item)!={"rating","ratingSource"} or not rated(item["rating"]) or item["ratingSource"] not in ("imdb","trakt","tmdb"):
+                status.update(retry=True,reason="plan_rejected")
                 return C.Counter()
             targets.append((v,item))
         stats=C.Counter()
@@ -470,7 +504,9 @@ def enrich(meta,sid,path,imdb_minimum,*,trakt_key,tmdb_key="",minimum=20,budget=
             v.update(item)
             stats[item["ratingSource"]]+=1
         return stats
-    except Exception:
+    except Exception as exc:
+        status.update(retry=True,reason="exception")
+        LOG.warning("Provider resolver event=exception kind=%s",type(exc).__name__)
         return C.Counter()
     finally:
-        if not handed: GATE.release()
+        if acquired and not handed: GATE.release()
