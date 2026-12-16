@@ -1,25 +1,27 @@
-# Install Metadata Aggregator v1.0.2
+# Install Metadata Aggregator v1.1.0
 
 [Home](../README.md) · [User guide](USER-GUIDE.md)
 
 ## 1. Fresh installation
 
+Use the source tag after publication.
+
 Use Linux with Docker Compose and an existing AIOStreams installation. Prepare two reachable configured AIOMetadata manifest URLs: primary SH (TMDB-oriented) and secondary SH2 (TVDB-oriented). Back up/export AIOStreams settings before changing resource selection; keep the existing tracker account. URLs with private profile paths are credentials. Do not paste them into public messages.
 
 ```bash
-git clone --branch v1.0.2 https://github.com/olivergiangvu/homedocker-metadata-bridge.git
+git clone --branch v1.1.0 https://github.com/olivergiangvu/homedocker-metadata-bridge.git
 cd homedocker-metadata-bridge
 cp .env.example .env
 chmod 600 .env
 nano .env
 sudo install -d -o 65534 -g 65534 -m 0755 ratings-data
-docker build -t homedocker-metadata-bridge:1.0.0 --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" .
+docker build -t homedocker-metadata-bridge:1.1.0 --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" .
 docker compose config -q
 docker compose up -d --no-build --pull never
 curl -fsS http://127.0.0.1:18123/health
 ```
 
-Set SH_MANIFEST_URL and SH2_MANIFEST_URL to the complete URLs before building/starting. Use host-reachable endpoints; host-network Compose means localhost refers to the Linux host. Managed source URLs must be HTTP(S), end in /manifest.json, and have no query, fragment or authority credentials. Preserve the original path token. Keep private .env and overrides.json. Optional flags start disabled; rating database bootstrap occurs only when enabled and missing. For an existing ready database, use the [upgrade helper](USER-GUIDE.md#updates-and-rollback) instead; do not bootstrap again.
+Set SH_MANIFEST_URL and SH2_MANIFEST_URL to the complete URLs before building/starting. Use host-reachable endpoints; host-network Compose means localhost refers to the Linux host. Managed source URLs must be HTTP(S), end in /manifest.json, and have no query, fragment or authority credentials. Preserve the original path token. Keep private .env and overrides.json. Optional rating flags start disabled. Configure local IMDb and optional provider ratings via bootstrap .env or the Web UI. Provider ratings require local IMDb ratings and a Trakt Client ID; TMDB is optional. Once initialized, runtime-config.json is authoritative, and runtime.env is a generated private mirror rather than the host .env; rating database bootstrap occurs only when enabled and missing. For an existing ready database, use the [upgrade helper](USER-GUIDE.md#updates-and-rollback) instead; do not bootstrap again.
 
 ## 2. Addon routing
 
@@ -49,4 +51,4 @@ In Installed → Addons → Add by URL, use the aggregate manifest. Select Metad
 
 ## 5. Existing installations
 
-The exact release helper is for a previously verified image-based deployment with ready schema-1 ratings, existing .env/overrides and scheduler lock. It is not a migration tool for pre-image versions or ratings-disabled installations. See [updates and rollback](USER-GUIDE.md#updates-and-rollback).
+The exact v1.1.0 helper is specifically for qualified beta.6 with ready schema-1 ratings, existing .env/overrides and scheduler lock. It is not a migration tool for pre-image versions or ratings-disabled installations. See [updates and rollback](USER-GUIDE.md#updates-and-rollback).
