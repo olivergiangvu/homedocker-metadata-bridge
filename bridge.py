@@ -32,7 +32,7 @@ SH = os.environ.get("SH_MANIFEST_URL", "").strip()
 SH2 = os.environ.get("SH2_MANIFEST_URL", "").strip()
 HOST = os.getenv("LISTEN_HOST", "127.0.0.1")
 PORT = int(os.getenv("LISTEN_PORT", "18123"))
-VERSION = "0.5.0-beta.1"
+VERSION = "0.5.0-beta.2"
 EPISODE_RATINGS_ENABLED = os.getenv("EPISODE_RATINGS_ENABLED", "0").lower() in ("1", "true", "yes")
 EPISODE_RATINGS_PATH = os.getenv("EPISODE_RATINGS_PATH", "/data/imdb-ratings.sqlite")
 EPISODE_RATINGS_MIN_VOTES = max(1, min(100000, int(os.getenv("EPISODE_RATINGS_MIN_VOTES", "20"))))
@@ -45,6 +45,12 @@ CHINESE_CATALOG_ENGLISH_META_ENABLED = os.getenv("CHINESE_CATALOG_ENGLISH_META_E
 CHINESE_CATALOG_TITLE_YEAR_ENABLED = os.getenv("CHINESE_CATALOG_TITLE_YEAR_ENABLED", "0").lower() in ("1", "true", "yes")
 CATALOG_ENRICH_LIMIT = max(0, min(24, int(os.getenv("CATALOG_ENRICH_LIMIT", "12"))))
 CATALOG_ENRICH_WORKERS = max(1, min(6, int(os.getenv("CATALOG_ENRICH_WORKERS", "4"))))
+# Payload budgets, not process RSS limits. No preload or new worker threads.
+RAW_CACHE_BYTES = 12 * 1024 * 1024
+FINAL_CACHE_BYTES = 8 * 1024 * 1024
+FINAL_CACHE_TTL = 300
+FINAL_CACHE_MAX_ENTRY = 1024 * 1024
+FINAL_CACHE_ENABLED = os.getenv("FINAL_CACHE_ENABLED", "1").lower() in ("1", "true", "yes")
 MAX_BODY = 4 * 1024 * 1024
 USER_AGENT = "HomeDockerMetadataBridge/0.1"
 OVERRIDES_FILE = Path(os.getenv("OVERRIDES_FILE", "/app/overrides.json"))
@@ -64,69 +70,91 @@ BASES = {"sh": validated_base(SH), "tvdb": validated_base(SH2)}
 
 
 class Cache:
-    def __init__(self):
+    """Bounded immutable JSON bytes. Decode outside the lock on raw hits."""
+    def __init__(self, max_bytes=RAW_CACHE_BYTES, max_items=None):
         self.lock = threading.Lock()
         self.data = OrderedDict()
+        self.size = 0
+        self.max_bytes = max_bytes
+        self.max_items = MAX_CACHE if max_items is None else max_items
+        self.hits = self.misses = self.evictions = 0
 
-    def get(self, key):
+    def _remove(self, key):
+        item = self.data.pop(key, None)
+        if item:
+            self.size -= len(item[1])
+
+    def get_entry(self, key):
         with self.lock:
             item = self.data.get(key)
             if item and item[0] > time.monotonic():
                 self.data.move_to_end(key)
-                return copy.deepcopy(item[1])
-            self.data.pop(key, None)
-        return None
+                self.hits += 1
+                return item[1], item[0]
+            self._remove(key)
+            self.misses += 1
+        return None, None
 
-    # CATALOG_INDEX_V045
+    def get(self, key):
+        body, _ = self.get_entry(key)
+        return json.loads(body) if body is not None else None
+
     def catalog_contains(self, key, media_type, cid):
         with self.lock:
             item = self.data.get(key)
-
             if item is None:
                 return None
-
             if item[0] <= time.monotonic():
-                self.data.pop(key, None)
+                self._remove(key)
                 return None
-
             index = item[2]
-
             if index is None:
                 return None
-
             self.data.move_to_end(key)
             return (media_type, cid) in index
 
-    def put(self, key, value, ttl):
-        snapshot = copy.deepcopy(value)
+    def put(self, key, value, ttl, body=None):
+        if body is None:
+            body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(body) > self.max_bytes or ttl <= 0:
+            return None
         index = None
-
-        if key in (
-            ("sh", "manifest.json", ""),
-            ("tvdb", "manifest.json", "")
-        ) and isinstance(snapshot, dict):
-            catalogs = snapshot.get("catalogs") or []
-
+        if key in (("sh", "manifest.json", ""), ("tvdb", "manifest.json", "")) and isinstance(value, dict):
+            catalogs = value.get("catalogs") or []
             if isinstance(catalogs, list):
-                index = frozenset(
-                    (c["type"], c["id"])
-                    for c in catalogs
-                    if isinstance(c, dict)
-                    and isinstance(c.get("type"), str)
-                    and isinstance(c.get("id"), str)
-                )
-
+                index = frozenset((c["type"], c["id"]) for c in catalogs
+                                  if isinstance(c, dict) and isinstance(c.get("type"), str)
+                                  and isinstance(c.get("id"), str))
         with self.lock:
-            self.data[key] = (
-                time.monotonic() + ttl,
-                snapshot,
-                index
-            )
-            self.data.move_to_end(key)
-            while len(self.data) > MAX_CACHE:
-                self.data.popitem(last=False)
+            self._remove(key)
+            expires = time.monotonic() + ttl
+            self.data[key] = (expires, body, index)
+            self.size += len(body)
+            while self.size > self.max_bytes or len(self.data) > self.max_items:
+                _, (_, removed, _) = self.data.popitem(last=False)
+                self.size -= len(removed)
+                self.evictions += 1
+            return expires
+
+    def stats(self):
+        with self.lock:
+            return {"entries": len(self.data), "bytes": self.size, "max_bytes": self.max_bytes,
+                    "hits": self.hits, "misses": self.misses, "evictions": self.evictions}
 
 CACHE = Cache()
+FINAL_CACHE = Cache(FINAL_CACHE_BYTES, 64)
+DETAIL_TRACE = threading.local()
+
+
+def trace_dependency(expires):
+    trace = getattr(DETAIL_TRACE, "value", None)
+    if trace is not None:
+        if expires is None:
+            trace["failed"] = True
+        else:
+            trace["deadline"] = min(trace["deadline"], expires)
+            trace["count"] += 1
+
 
 # SEARCH_CACHE_V042
 from concurrent.futures import Future
@@ -206,7 +234,13 @@ def _request_json(provider, path, query=""):
     search_request = is_search_path(path)
     cache = SEARCH_CACHE if search_request else CACHE
 
-    cached = cache.get(key)
+    if search_request:
+        cached = cache.get(key)
+    else:
+        cached_body, expires = CACHE.get_entry(key)
+        cached = json.loads(cached_body) if cached_body is not None else None
+        if cached is not None:
+            trace_dependency(expires)
     if cached is not None:
         if search_request:
             LOG.info(
@@ -222,13 +256,16 @@ def _request_json(provider, path, query=""):
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
             if response.status != 200:
+                trace_dependency(None)
                 return None
             body = response.read(MAX_BODY + 1)
             if len(body) > MAX_BODY:
                 LOG.warning("Upstream body too large: %s", provider)
+                trace_dependency(None)
                 return None
             result = json.loads(body)
             if not isinstance(result, dict):
+                trace_dependency(None)
                 return None
             ttl = TTL_SEARCH if path.startswith("catalog/") else TTL_META
             if search_request:
@@ -246,12 +283,13 @@ def _request_json(provider, path, query=""):
                     (time.monotonic()-started)*1000
                 )
             else:
-                cache.put(key, result, ttl)
+                trace_dependency(CACHE.put(key, result, ttl, body=body))
             return result
     except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as ex:
         # Deliberately avoid exception text: some HTTP libraries include tokenized URLs.
         LOG.warning("Upstream unavailable/invalid: %s, route=%s, error=%s", provider,
                     path.split("/")[0], ex.__class__.__name__)
+        trace_dependency(None)
         return None
 
 
@@ -362,7 +400,10 @@ def get_metadata(provider, media_type, media_id):
                                     urllib.parse.quote(media_id, safe=":-_."))
     payload = request_json(provider, path)
     meta = payload.get("meta") if payload else None
-    return meta if isinstance(meta, dict) and meta.get("id") else None
+    if isinstance(meta, dict) and meta.get("id"):
+        return meta
+    trace_dependency(None)
+    return None
 
 
 def probe_other(provider, media_type, requested_id, reference):
@@ -1155,6 +1196,103 @@ def enrich_series_detail(meta, media_id):
     LOG.info("Episode ratings added=%d native=%d rejected=%d index_unavailable=%d",
              stats["added"], stats["native"], sum(v for k, v in stats.items()
              if k not in ("added", "native", "index_unavailable")), stats["index_unavailable"])
+    if stats["index_unavailable"]:
+        trace_dependency(None)
+
+
+FINAL_FLIGHTS = {}
+FINAL_LOCK = threading.Lock()
+
+
+def file_generation(path):
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def final_key(media_id):
+    return (media_id, VERSION, CHINESE_CATALOG_ENGLISH_META_ENABLED,
+            CHINESE_CATALOG_TITLE_YEAR_ENABLED, EPISODE_RATINGS_ENABLED,
+            EPISODE_RATINGS_MIN_VOTES, file_generation(OVERRIDES_FILE),
+            file_generation(EPISODE_RATINGS_PATH) if EPISODE_RATINGS_ENABLED else None,
+            time.strftime("%Y-%m-%d", time.gmtime()))
+
+
+def encode_json(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def build_series_detail(media_id):
+    if CHINESE_CATALOG_ENGLISH_META_ENABLED and media_id.startswith("tch:"):
+        payload = chinese_catalog_english_meta("series", media_id)
+        if payload:
+            enrich_series_detail(payload.get("meta"), media_id)
+        return (200, payload) if payload else (404, {"error": "tch metadata not found"})
+    value, _, _ = series_meta("series", media_id)
+    enrich_series_detail(value, media_id)
+    return (200, {"meta": value}) if value else (404, {"error": "not found"})
+
+
+def safe_final_payload(payload):
+    # Stream URLs can be signed/short-lived. Do not retain these in the final layer.
+    meta = payload.get("meta")
+    if not isinstance(meta, dict) or meta.get("streams"):
+        return False
+    videos = meta.get("videos") or []
+    return isinstance(videos, list) and not any(isinstance(v, dict) and v.get("streams") for v in videos)
+
+
+def compute_final(media_id, key):
+    trace = {"failed": False, "deadline": float("inf"), "count": 0}
+    previous = getattr(DETAIL_TRACE, "value", None)
+    DETAIL_TRACE.value = trace
+    try:
+        status, payload = build_series_detail(media_id)
+        body = encode_json(payload)
+        ttl = min(FINAL_CACHE_TTL, trace["deadline"] - time.monotonic())
+        if (status == 200 and not trace["failed"] and trace["count"] and ttl > 0
+                and len(body) <= FINAL_CACHE_MAX_ENTRY and safe_final_payload(payload)
+                and key == final_key(media_id)):
+            FINAL_CACHE.put(key, None, ttl, body=body)
+        return status, body
+    finally:
+        DETAIL_TRACE.value = previous
+
+
+def series_detail_response(media_id):
+    if not FINAL_CACHE_ENABLED:
+        status, payload = build_series_detail(media_id)
+        return status, encode_json(payload)
+    key = final_key(media_id)
+    body, _ = FINAL_CACHE.get_entry(key)
+    if body is not None:
+        return 200, body
+    with FINAL_LOCK:
+        # Close the race between first cache miss and flight registration.
+        body, _ = FINAL_CACHE.get_entry(key)
+        if body is not None:
+            return 200, body
+        future = FINAL_FLIGHTS.get(key)
+        leader = future is None
+        if leader and len(FINAL_FLIGHTS) < 16:
+            future = Future()
+            FINAL_FLIGHTS[key] = future
+    if future is None:
+        return compute_final(media_id, key)
+    if not leader:
+        return future.result()
+    try:
+        result = compute_final(media_id, key)
+        future.set_result(result)
+        return result
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with FINAL_LOCK:
+            FINAL_FLIGHTS.pop(key, None)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1164,7 +1302,9 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def send_json(self, status, obj):
-        data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return self.send_bytes(status, encode_json(obj))
+
+    def send_bytes(self, status, data):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "public, max-age=60")
@@ -1177,6 +1317,12 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/health":
             return self.send_json(200, {"status": "ok", "service": "metadata-bridge",
                                         "version": VERSION})
+        if route == "/cache/status":
+            with SEARCH_CACHE.lock:
+                search_stats = {"entries": len(SEARCH_CACHE.data), "bytes": SEARCH_CACHE.size,
+                                "max_bytes": SEARCH_CACHE.max_bytes}
+            return self.send_json(200, {"raw": CACHE.stats(), "search": search_stats,
+                                        "final": FINAL_CACHE.stats(), "final_enabled": FINAL_CACHE_ENABLED})
         if route == "/ratings/status":
             return self.send_json(200, {"enabled": EPISODE_RATINGS_ENABLED,
                                         "source": "imdb", "min_votes": EPISODE_RATINGS_MIN_VOTES,
@@ -1189,10 +1335,11 @@ class Handler(BaseHTTPRequestHandler):
             media_id = urllib.parse.unquote(match[2])
             if len(media_id) > 240 or not re.fullmatch(r"[a-zA-Z0-9:_.,-]+", media_id):
                 return self.send_json(400, {"error": "invalid media ID"})
+            if media_type == "series":
+                status, body = series_detail_response(media_id)
+                return self.send_bytes(status, body)
             if CHINESE_CATALOG_ENGLISH_META_ENABLED and media_id.startswith("tch:"):
                 payload = chinese_catalog_english_meta(media_type, media_id)
-                if payload and media_type == "series":
-                    enrich_series_detail(payload.get("meta"), media_id)
                 return self.send_json(200 if payload else 404,
                                       payload or {"error": "tch metadata not found"})
             if media_type != "series":
@@ -1205,9 +1352,6 @@ class Handler(BaseHTTPRequestHandler):
                 if media_type == "collection" and payload and CATALOG_PASSTHROUGH_ENABLED:
                     payload = rebind_collection_sources(payload, "sh")
                 return self.send_json(200 if payload else 404, payload or {"error": "not found"})
-            value, _, _ = series_meta(media_type, media_id)
-            enrich_series_detail(value, media_id)
-            return self.send_json(200 if value else 404, {"meta": value} if value else {"error": "not found"})
         if CATALOG_PASSTHROUGH_ENABLED:
             match = re.fullmatch(
                 r"/catalog/([A-Za-z0-9_.-]{1,48})/(hd-(?:sh|tvdb)-[A-Za-z0-9_-]{1,340})(?:/([^/]*))?\.json",
