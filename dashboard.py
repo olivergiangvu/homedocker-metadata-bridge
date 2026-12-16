@@ -341,6 +341,14 @@ def handler(bridge):
                 self.send_header("Content-Length","0")
                 self.end_headers()
                 return
+            if path=="/ui/api/configuration":
+                config=bridge.get("RUNTIME_STORE")
+                if config is None:
+                    return self.send(503,b'{"error":"Runtime configuration unavailable"}',"application/json")
+                try:
+                    return self.send(200,json.dumps(config.view(),separators=(",",":")).encode(),"application/json")
+                except (OSError,ValueError):
+                    return self.send(503,b'{"error":"Runtime configuration unavailable"}',"application/json")
             if path=="/ui/api/sources":
                 store=bridge.get("SOURCE_STORE")
                 if store is None:
@@ -363,7 +371,8 @@ def handler(bridge):
                 return self.send(200,body,kind)
             self.send(404,b"Not found","text/plain")
         def do_POST(self):
-            if urlsplit(self.path).path!="/ui/api/sources":
+            path=urlsplit(self.path).path
+            if path not in ("/ui/api/sources","/ui/api/configuration"):
                 return self.send_error(501)
             def reply(code,obj):
                 return self.send(code,json.dumps(obj,separators=(",",":")).encode(),"application/json")
@@ -372,7 +381,7 @@ def handler(bridge):
             # Mutations only from a trusted loopback browser origin (SSH tunnel).
             # LAN Homer proxy remains read-only. No cookie or ambient auth.
             if self.headers.get("Origin") not in ("http://127.0.0.1:18124","http://localhost:18124"):
-                return reply(403,{"error":"Use the SSH tunnel for source changes"})
+                return reply(403,{"error":"Use the SSH tunnel for configuration changes"})
             store=bridge.get("SOURCE_STORE")
             if store is None or not store.authorized(self.headers.get("Authorization")):
                 return reply(401,{"error":"Admin token required"})
@@ -386,6 +395,20 @@ def handler(bridge):
                 if len(body)!=size:
                     return reply(400,{"error":"Incomplete request"})
                 action=json.loads(body)
+                if path=="/ui/api/configuration":
+                    config=bridge.get("RUNTIME_STORE")
+                    if config is None or not bridge.get("SOURCE_RESTART_ENABLED"):
+                        return reply(409,{"error":"Runtime configuration activation unavailable"})
+                    lock,expected=config.prepare_apply(action)
+                    def restart_config(held=lock):
+                        os._exit(0)
+                    timer=threading.Timer(0.5,restart_config)
+                    timer.daemon=True
+                    try:
+                        reply(202,{"applying":True,"expected_revision":expected})
+                    finally:
+                        timer.start()
+                    return
                 if isinstance(action,dict) and action.get("action")=="apply":
                     if not bridge.get("SOURCE_RESTART_ENABLED"):
                         return reply(409,{"error":"Automatic activation unavailable in this runtime"})
@@ -405,7 +428,7 @@ def handler(bridge):
             except source_config.ConfigError as exc:
                 return reply(400,{"error":str(exc)})
             except (OSError,ValueError,TypeError):
-                return reply(400,{"error":"Source change rejected"})
+                return reply(400,{"error":"Configuration change rejected"})
     return ConsoleHandler
 
 
