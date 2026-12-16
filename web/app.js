@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-const pages={overview:["Overview","Live application observability"],providers:["Providers & Catalogs","Observed upstream requests and enrichment"],cache:["Cache & Performance","Bounded memory caches and request latency"],ratings:["IMDb & Refresh","Local index and maintenance lifecycle"],system:["System & Diagnostics","Container resource accounting and safe events"],sources:["Sources & Manifest","Manage one primary and supplementary sources"],settings:["Configuration","Effective read-only runtime policies"]};
+const pages={overview:["Overview","Live application observability"],providers:["Providers & Catalogs","Observed upstream requests and enrichment"],cache:["Cache & Performance","Bounded memory caches and request latency"],ratings:["IMDb & Refresh","Local index and maintenance lifecycle"],system:["System & Diagnostics","Container resource accounting and safe events"],sources:["Sources & Manifest","Manage one primary and supplementary sources"],settings:["Configuration","Manage runtime settings and provider credentials"]};
 let page="overview",data=null,timer=null,active=false,last=null,cpu=null,failures=0;
 const history={cpu:[],ram:[]};
 const nf=new Intl.NumberFormat("en-US");
@@ -140,9 +140,125 @@ function renderSourcesPage(){
  note(root,"Sources are evaluated in configured order. Changes do not replace primary identity or episode IDs.");
 }
 
+let configState=null,configBusy=false,configMessage="";
+const configGroups=[
+ ["Rating engine",[
+ ["EPISODE_RATINGS_ENABLED","Local IMDb episode ratings"],
+ ["PROVIDER_RATINGS_ENABLED","On-demand provider ratings"],
+ ["EPISODE_RATINGS_MIN_VOTES","IMDb minimum votes (index floor 20)"],
+ ["IMDB_REFRESH_ENABLED","Automatic IMDb refresh"]]],
+ ["Catalog & localization",[
+ ["CATALOG_PASSTHROUGH_ENABLED","Catalog passthrough"],
+ ["CHINESE_CATALOG_ENGLISH_META_ENABLED","Chinese/HK English metadata"],
+ ["CHINESE_CATALOG_TITLE_YEAR_ENABLED","Verified year hint"],
+ ["CATALOG_ENRICH_LIMIT","Catalog enrichment limit"],
+ ["CATALOG_ENRICH_WORKERS","Catalog workers"]]],
+ ["Cache & upstream",[
+ ["FINAL_CACHE_ENABLED","Final response cache"],
+ ["CACHE_ITEMS","Raw cache entries"],
+ ["META_TTL_SECONDS","Raw metadata TTL (seconds)"],
+ ["SEARCH_TTL_SECONDS","Catalog/search TTL (seconds)"],
+ ["UPSTREAM_TIMEOUT","Upstream timeout (seconds)"]]]
+];
+async function configFetch(){
+ const ctl=new AbortController(), timeout=setTimeout(()=>ctl.abort(),5000);
+ try{const r=await fetch("api/config",{cache:"no-store",credentials:"same-origin",signal:ctl.signal});
+ if(!r.ok)throw Error("Runtime configuration unavailable");return await r.json();}
+ finally{clearTimeout(timeout);}
+}
+async function loadConfig(){
+ if(configBusy)return;configBusy=true;configMessage="Loading configuration…";renderConfigPage();
+ try{configState=await configFetch();configMessage="";}
+ catch(e){configMessage=e.message;}finally{configBusy=false;if(page==="settings")renderConfigPage();}
+}
+async function configChange(payload){
+ if(configBusy||!configState)return;
+ if(!adminToken){configMessage="Enter the administrator token first.";renderConfigPage();return;}
+ const expected=configState.revision;
+ configBusy=true;configMessage="Validating configuration…";renderConfigPage();
+ const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),25000);
+ try{
+  const r=await fetch("api/config",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+adminToken},
+   body:JSON.stringify({...payload,revision:expected}),signal:ctl.signal,credentials:"same-origin"});
+  const v=await r.json();if(!r.ok)throw Error(v.error||"Configuration rejected");
+  if(payload.action==="apply"){
+   configMessage="Restarting application; checking active revision…";renderConfigPage();
+   let confirmed=false;
+   for(let i=0;i<25;i++){
+    await new Promise(resolve=>setTimeout(resolve,1500));
+    try{configState=await configFetch();}catch(e){continue;}
+    if(configState.activation_error&&!configState.applying){configMessage="Activation failed; previous settings retained. Review or discard draft.";confirmed=true;break;}
+    if(configState.active_revision===expected&&!configState.pending_restart&&configState.env_synced){configMessage="Settings active; private ENV synchronized.";confirmed=true;break;}
+   }
+   if(!confirmed)configMessage="Activation not confirmed. Reload to check actual state.";
+  }else{
+   configState=v;configMessage=v.tested_provider?"Connection test passed: "+v.tested_provider:v.pending_restart?"Draft saved; Apply when ready.":"Settings unchanged / draft discarded.";
+  }
+ }catch(e){configMessage=e.name==="AbortError"?"Request timed out; reload before retrying.":e.message;}
+ finally{clearTimeout(timeout);configBusy=false;if(page==="settings")renderConfigPage();}
+}
+function renderConfigPage(){
+ const root=$("content");root.replaceChildren();
+ if(configMessage)root.append(el("p","source-message",configMessage));
+ if(!configState){actionButton(root,"Load configuration",loadConfig).disabled=configBusy;return;}
+ const s=configState;
+ const auth=card(root,"Administrator access");
+ const token=field(auth,"Admin token",adminToken,"password","Enter token from private SSH session");
+ token.addEventListener("input",()=>adminToken=token.value);
+ note(auth,"Changes require the existing SSH tunnel and administrator token. LAN monitoring is read-only. Secrets are not returned by the API.");
+ const sync=card(root,"Configuration synchronization");
+ row(sync,"Active revision",s.active_revision);
+ row(sync,"Private runtime.env",s.env_synced?"Synchronized":"Not synchronized",s.env_synced?"ok":"warn");
+ row(sync,"Draft",s.pending_restart?"Pending activation":"None");
+ row(sync,"Activation",s.applying?"Applying":s.activation_error?"Previous settings retained":"Ready",s.activation_error?"warn":"");
+ note(sync,"Persistent JSON is authoritative; runtime.env is generated automatically. Host .env is bootstrap only. Apply briefly restarts the existing service.");
+ const fields={},g=grid(root);
+ for(const [group,entries] of configGroups){
+  const c=card(g,group);
+  for(const [k,label] of entries){
+   if(typeof s.draft[k]==="boolean"){
+    const wrap=el("label","source-field"), input=el("input");input.type="checkbox";input.checked=s.draft[k];input.disabled=configBusy;
+    add(wrap,el("span","row-label",label),input);c.append(wrap);fields[k]=input;
+   }else{
+    const input=field(c,label,String(s.draft[k]),"number");input.min=s.bounds[k][0];input.max=s.bounds[k][1];input.step="1";input.disabled=configBusy;fields[k]=input;
+   }
+  }
+ }
+ const providers=card(root,"Rating provider credentials");
+ const credentials={};
+ for(const [provider,key,label] of [["trakt","TRAKT_CLIENT_ID","Trakt Client ID"],["tmdb","TMDB_API_KEY","TMDB API key / token"]]){
+  row(providers,label,s.draft[key+"_CONFIGURED"]?"Configured":"Not configured",s.draft[key+"_CONFIGURED"]?"ok":"");
+  const input=field(providers,"Replace "+label,"","password","Leave blank to keep existing");
+  input.disabled=configBusy;
+  const clear=el("input");clear.type="checkbox";clear.disabled=configBusy;
+  add(providers,add(el("label","source-field"),el("span","row-label","Clear stored "+label),clear));
+  credentials[key]={input,clear};
+  actionButton(providers,"Test saved "+provider+" connection",()=>configChange({action:"test",provider})).disabled=configBusy;
+ }
+ note(providers,"Replacement credentials are validated on Save. Native ratings and verified episode identities are always preserved.");
+ const actions=card(root,"Save and activate");
+ actionButton(actions,"Validate & save draft",()=>{
+  const values={};
+  for(const [key,input] of Object.entries(fields)){
+   if(input.type==="checkbox")values[key]=input.checked;
+   else {if(!input.value||!input.checkValidity()){configMessage="Check numeric field: "+key;return;}values[key]=Number(input.value);}
+  }
+  for(const [key,{input,clear}] of Object.entries(credentials)){
+   if(clear.checked)values[key]="";
+   else if(input.value.trim())values[key]=input.value.trim().replace(/^Bearer /i,"");
+  }
+  configChange({action:"save",values});
+ },"primary-action").disabled=configBusy;
+ if(s.pending_restart){
+  actionButton(actions,"Apply changes",()=>{if(window.confirm("Apply the saved settings and briefly restart? IMDb refresh must be idle."))configChange({action:"apply"});},"primary-action").disabled=configBusy||s.applying;
+  actionButton(actions,"Discard draft",()=>configChange({action:"discard"})).disabled=configBusy||s.applying;
+ }
+ actionButton(actions,"Reload settings",loadConfig).disabled=configBusy;
+ if(data)renderSettings(root,data);
+}
 const renderers={overview:renderOverview,providers:renderProviders,cache:renderCache,ratings:renderRatings,system:renderSystem,settings:renderSettings};
-function render(){if(page==="sources")return;if(!data)return;const root=$("content");root.replaceChildren();renderers[page](root,data);}
-function setPage(p){page=p;for(const b of document.querySelectorAll("[data-page]")){if(b.dataset.page===p)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("page-title").textContent=pages[p][0];$("page-subtitle").textContent=pages[p][1];if(p==="sources"){renderSourcesPage();loadSources();}else render();}
+function render(){if(page==="sources"||page==="settings")return;if(!data)return;const root=$("content");root.replaceChildren();renderers[page](root,data);}
+function setPage(p){page=p;for(const b of document.querySelectorAll("[data-page]")){if(b.dataset.page===p)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}$("page-title").textContent=pages[p][0];$("page-subtitle").textContent=pages[p][1];if(p==="sources"){renderSourcesPage();loadSources();}else if(p==="settings"){renderConfigPage();loadConfig();}else render();}
 function schedule(){clearTimeout(timer);if(!document.hidden)timer=setTimeout(load,failures?Math.min(60000,10000*2**Math.min(failures,3)):10000);}
 async function load(){clearTimeout(timer);if(active||document.hidden)return;active=true;$("reload").disabled=true;const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),6000);try{const response=await fetch("api/status",{cache:"no-store",credentials:"same-origin",signal:ctl.signal});if(!response.ok)throw Error("Unavailable");const d=await response.json();if(!d.system||!d.cache||!d.providers)throw Error("Invalid snapshot");const n=d.system.cpu.usage_usec;
 if(last&&d.uptime_seconds>=last.uptime&&d.timestamp>last.timestamp&&numeric(n)&&numeric(last.cpu)&&n>=last.cpu){cpu=(n-last.cpu)/(d.timestamp-last.timestamp)/10000;history.cpu.push(cpu);if(history.cpu.length>60)history.cpu.shift();}else cpu=null;
@@ -151,7 +267,7 @@ last={timestamp:d.timestamp,cpu:n,uptime:d.uptime_seconds};if(numeric(d.system.m
 data=d;render();failures=0;$("connection").textContent="● Live snapshot · auto-update every 10 seconds while visible";$("connection").className="connection";$("side-dot").className="dot ok";$("side-status").textContent="Connected · v"+d.version;$("updated").textContent="Updated "+date(d.timestamp);
 }catch(e){failures++;$("connection").className="connection bad";$("connection").textContent=data?"Connection lost · showing last successful snapshot":"Monitoring unavailable · retrying";$("side-dot").className="dot bad";$("side-status").textContent="Disconnected";}finally{clearTimeout(timeout);active=false;$("reload").disabled=false;schedule();}}
 document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>setPage(b.dataset.page)));
-$("reload").addEventListener("click",()=>page==="sources"?loadSources():load());
+$("reload").addEventListener("click",()=>page==="sources"?loadSources():page==="settings"?loadConfig():load());
 // Auto deliberately removes the override: CSS tracks system changes live.
 const themeKey="metadata-aggregator.theme";
 const themeModes=["system","light","dark"];
