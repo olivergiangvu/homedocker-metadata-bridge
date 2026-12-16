@@ -178,7 +178,7 @@ class BridgeTest(unittest.TestCase):
         import time
         def build(_):
             b.trace_dependency(time.monotonic() + 20)
-            return 200, {"meta": {"id": SERIES_ID, "videos": [{"id": SERIES_ID+":1:1", "rating": 9.1}]}}
+            return 200, {"meta": {"id": SERIES_ID, "videos": [{"id": SERIES_ID+":1:1", "rating": 9.1, "ratingSource": "imdb"}]}}
         with patch.object(b, "FINAL_CACHE", cache), patch.object(b, "FINAL_CACHE_ENABLED", True), patch.object(b, "build_series_detail", side_effect=build) as build_mock:
             a = b.series_detail_response(SERIES_ID)
             self.assertEqual(a, b.series_detail_response(SERIES_ID))
@@ -186,6 +186,7 @@ class BridgeTest(unittest.TestCase):
             _, expires = cache.get_entry(b.final_key(SERIES_ID))
             self.assertLessEqual(expires - time.monotonic(), 20)
             self.assertEqual(json.loads(a[1])["meta"]["videos"][0]["rating"], 9.1)
+            self.assertEqual(json.loads(a[1])["meta"]["videos"][0]["ratingSource"], "imdb")
 
     def test_final_cache_skips_failed_and_stream_payloads(self):
         b = self.bridge
@@ -866,7 +867,7 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(payload["meta"]["videos"][0]["id"], "tmdb:331912:1:4")
         self.assertEqual(payload["meta"]["videos"][0]["released"], "2026-09-10T00:00:00Z")
         self.assertEqual(series["name"], "Cause of Death")
-        self.assertEqual(manifest["version"], "0.5.0-beta.2")
+        self.assertEqual(manifest["version"], "0.5.0-beta.3")
         self.assertFalse(any(r == "watch_state" for r in manifest["resources"]))
 
     def test_year_hint_off_or_conflicting_is_unchanged(self):
@@ -921,8 +922,8 @@ class BridgeTest(unittest.TestCase):
                 manifest = self.get("/manifest.json")
                 health = self.get("/health")
             self.assertEqual(manifest["id"], "com.homedocker.metadata-bridge")
-            self.assertEqual(manifest["version"], "0.5.0-beta.2")
-            self.assertEqual(health["version"], "0.5.0-beta.2")
+            self.assertEqual(manifest["version"], "0.5.0-beta.3")
+            self.assertEqual(health["version"], "0.5.0-beta.3")
             self.assertEqual(any(isinstance(r, dict)
                 and r.get("name") == "meta" and r.get("idPrefixes") == ["tch:"]
                 for r in manifest["resources"]), english)
