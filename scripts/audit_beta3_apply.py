@@ -31,6 +31,7 @@ MODULES={
 SAMPLES={"tt0388629":"One Piece","tt9335498":"Demon Slayer",
          "tt0988824":"Naruto Shippuden","tt22248376":"Frieren"}
 CONTAINER="homedocker-metadata-bridge"
+IDENTITIES_SHA="9c720a490a9e4ed901f0cc59df0b7829a26eb95c338e6115118ccee9c3d38501"
 
 def read_bounded(path,cap):
     with path.open("rb") as f:
@@ -65,6 +66,10 @@ def load_packet(raw):
                     if rec["decision"]=="approved" else ""})
     if count!=Counter(approved=11,pending=1):
         raise ValueError("expected 11 simulation approvals and one pending")
+    identities={sid:[r["identity"] for r in records] for sid,records in clean.items()}
+    if hashlib.sha256(json.dumps(identities,sort_keys=True,ensure_ascii=True,
+            separators=(",",":")).encode()).hexdigest()!=IDENTITIES_SHA:
+        raise ValueError("original simulation identity fixture changed")
     return clean
 
 def get(path,base="http://127.0.0.1:18123",cap=8*1024*1024):
